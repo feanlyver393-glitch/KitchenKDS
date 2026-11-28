@@ -8,6 +8,7 @@ import com.kitchenkds.data.local.OrderMapper.toItemEntities
 import com.kitchenkds.data.local.entity.OrderWithItems
 import com.kitchenkds.domain.model.Order
 import com.kitchenkds.domain.model.OrderItem
+import com.kitchenkds.domain.model.StapleGrouping
 import com.kitchenkds.domain.parser.CancelMatcher
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -56,6 +57,32 @@ class OrderRepository(private val dao: OrderDao) {
             RingLog.w(TAG, "cancel target not found: " + cancelName + " table=" + tableNo)
         }
         return hit
+    }
+
+    /**
+     * 【V5.3】同桌加单归拢：把"主食加倍"并入该桌最新未完成单（该桌必须已有主食）。
+     *
+     * 并入时保留原卡的 id / 接单时间 / 各菜品勾选状态，只用同一个 id 覆盖写回，
+     * 屏幕上仍然是原来那张卡，加倍项落在主食下方。
+     *
+     * @return true = 已并入；false = 该桌没有可合并的主食卡（调用方按普通新卡处理）
+     */
+    suspend fun appendDoublersToTable(tableNo: String, doublers: List<OrderItem>): Boolean {
+        if (doublers.isEmpty()) return false
+        val base = dao.loadLatestActiveByTable(tableNo)?.toDomain() ?: return false
+        if (base.allItems.none { StapleGrouping.isStaple(it) }) return false
+
+        val merged = Order.assemble(
+            tableNo = base.tableNo,
+            kind = base.kind,
+            receivedAtMillis = base.receivedAtMillis,
+            seq = base.seq,
+            items = base.allItems + doublers
+        ).copy(id = base.id)
+
+        dao.insertFull(merged.toEntity(""), merged.toItemEntities())
+        RingLog.d(TAG, "doublers appended order=" + base.id + " count=" + doublers.size)
+        return true
     }
 
     suspend fun markItemCancelled(itemId: String) {

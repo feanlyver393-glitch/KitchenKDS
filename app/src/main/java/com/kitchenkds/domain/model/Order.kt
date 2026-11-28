@@ -76,9 +76,13 @@ data class Order(
             seq: Int,
             items: List<OrderItem>
         ): Order {
-            val food = ArrayList<OrderItem>(items.size)
+            // 【V5.3】先做"主食 + 主食加倍"归拢，再分区：
+            // 无论 POS 把 곱배기 点在最前/中间/最后，最终屏幕顺序都是
+            // [主食...] -> [↳ 主食加倍...] -> [其余菜品...]
+            val arranged = StapleGrouping.arrange(items)
+            val food = ArrayList<OrderItem>(arranged.size)
             val bev = ArrayList<OrderItem>()
-            for (item in items) {
+            for (item in arranged) {
                 // V2 严格两级：只有 BEVERAGE 进饮品区，其余一切（含米饭面条配菜）进菜品区
                 if (item.category == ItemCategory.BEVERAGE) bev.add(item) else food.add(item)
             }

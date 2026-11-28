@@ -48,9 +48,13 @@ class AssembleOrderUseCase {
             val dishName = TextNormalizer.cleanDishName(parsed.name)
             if (dishName.isEmpty()) continue
 
-            // 修饰词：곱배기(加倍) 不是菜，整行丢弃
+            // 【V5.3】곱배기(主食加倍) 是正规菜品，不再走"修饰词整行丢弃"分支。
+            // 这里仍保留黑名单机制，但集合里已经没有主食加倍。
             val flat = dishName.replace(" ", "")
-            if (MenuTable.IGNORED_TOKENS.contains(flat)) continue
+            if (MenuTable.IGNORED_TOKENS.contains(flat)) {
+                RingLog.d(TAG, "ignored token dropped: " + dishName)
+                continue
+            }
 
             // 【V5.1】查词典只用纯菜名：上游若残留「空格 + 数量」，这里再剥一层；
             // 入库的 koreanName 仍是干净菜名（数量由 parsed.quantity 单独承载）。

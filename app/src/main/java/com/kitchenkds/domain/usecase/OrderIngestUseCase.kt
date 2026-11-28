@@ -5,6 +5,7 @@ import com.kitchenkds.data.parser.RawFrame
 import com.kitchenkds.data.repository.OrderRepository
 import com.kitchenkds.domain.model.Order
 import com.kitchenkds.domain.model.OrderItem
+import com.kitchenkds.domain.model.StapleGrouping
 import com.kitchenkds.domain.parser.CancelMatcher
 import com.kitchenkds.domain.parser.CancelSignal
 
@@ -97,6 +98,21 @@ class OrderIngestUseCase(
         if (remaining.isEmpty()) {
             // 全部都被复活，没有新菜
             return Outcome(false, cancelled, revived, order.tableNo)
+        }
+
+        // ── ②.5 【V5.3】同桌归拢 ──
+        // 场景：先点了"볶음밥 1"，之后收银员再单独打一张"곱배기 1 추가"。
+        // 如果直接当新卡插入，桌上会出现一张只有"主食加倍"的孤卡，后厨对不上主食。
+        // 规则：整张加单只含主食加倍 + 该桌已有主食 → 直接并入那张卡（照样响铃）。
+        if (remaining.all { StapleGrouping.isDoubler(it) } &&
+            repository.appendDoublersToTable(order.tableNo, remaining)
+        ) {
+            RingLog.d(
+                TAG,
+                "doubler merged into table card: table=" + order.tableNo + " items=" + remaining.size
+            )
+            // inserted = true：来单提示音照常响，后厨知道"又加了份加倍"
+            return Outcome(true, cancelled, revived, order.tableNo)
         }
 
         // ── ③ 剩下的作为新卡插入 ──

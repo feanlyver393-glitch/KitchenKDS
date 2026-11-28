@@ -38,14 +38,18 @@ fun OrderItemRow(
     fontScale: Float,
     verticalSpacing: Float,
     onToggle: (String, Boolean) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    /** 「主食加倍」且紧跟在主食下方 —— 缩进 + ↳ 前缀 + 高亮 */
+    attachedToStaple: Boolean = false,
+    /** 本身是「主食加倍」 —— 用强调色，方便后厨一眼扫到 */
+    doublerEmphasis: Boolean = false
 ) {
     val c = KdsTheme.colors
 
     val baseColor = when {
         item.isCancelled -> Color.Gray.copy(alpha = 0.55f)
         item.isDone -> c.textDone
-        else -> c.textPrimary
+        else -> if (doublerEmphasis) c.accent else c.textPrimary
     }
     val textColor by animateColorAsState(targetValue = baseColor, label = "itemColor")
 
@@ -57,11 +61,16 @@ fun OrderItemRow(
             .fillMaxWidth()
             .clip(RoundedCornerShape(4.dp))
             .clickable { onToggle(item.id, !item.isDone) }
-            .padding(horizontal = 2.dp, vertical = (verticalSpacing / 2f).dp),
+            .padding(
+                start = if (attachedToStaple) 14.dp else 2.dp,
+                end = 2.dp,
+                top = (verticalSpacing / 2f).dp,
+                bottom = (verticalSpacing / 2f).dp
+            ),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(
-            text = item.displayLine,
+            text = if (attachedToStaple) "↳ " + item.displayLine else item.displayLine,
             color = textColor,
             fontSize = mainSize,
             fontWeight = if (item.isCancelled) FontWeight.Normal else FontWeight.Bold,
@@ -101,7 +110,7 @@ fun OrderItemRow(
 
         Text(
             text = "× " + item.quantity,
-            color = textColor,
+            color = if (doublerEmphasis && !item.isCancelled && !item.isDone) c.accent else textColor,
             fontSize = qtySize,
             fontWeight = FontWeight.Black
         )
