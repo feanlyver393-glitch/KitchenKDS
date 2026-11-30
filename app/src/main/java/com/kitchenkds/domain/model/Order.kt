@@ -20,7 +20,10 @@ data class Order(
 
     /** 整单斩击完成态 */
     val isCompleted: Boolean = false,
-    val completedAtMillis: Long? = null
+    val completedAtMillis: Long? = null,
+
+    /** 【V5.5】移桌单的来源桌号（3→7 里的 3），普通单为 null */
+    val movedFromTable: String? = null
 ) {
     /** 只读合并视图，供统计使用 */
     val allItems: List<OrderItem> get() = foodItems + beverageItems

@@ -27,7 +27,8 @@ object OrderMapper {
             foodItems = food,
             beverageItems = bev,
             isCompleted = order.isCompleted,
-            completedAtMillis = order.completedAtMillis
+            completedAtMillis = order.completedAtMillis,
+            movedFromTable = order.movedFromTable
         )
     }
 
@@ -55,32 +56,34 @@ object OrderMapper {
         foodItemCount = foodItems.size,
         beverageItemCount = beverageItems.size,
         totalQuantity = allItems.sumOf { it.quantity },
-        rawText = rawText
+        rawText = rawText,
+        movedFromTable = movedFromTable
+    )
+
+    fun OrderItem.toItemEntity(orderId: String): OrderItemEntity = OrderItemEntity(
+        id = id,
+        orderId = orderId,
+        koreanName = koreanName,
+        chineseName = chineseName,
+        category = if (category == ItemCategory.BEVERAGE) {
+            ItemCategory.BEVERAGE.name
+        } else {
+            ItemCategory.FOOD.name
+        },
+        quantity = quantity,
+        unitHint = unitHint,
+        isDone = isDone,
+        isCancelled = isCancelled,
+        sortIndex = sortIndex,
+        rawLine = rawLine
     )
 
     fun Order.toItemEntities(): List<OrderItemEntity> =
-        allItems.sortedBy { it.sortIndex }.map { item ->
-            OrderItemEntity(
-                id = item.id,
-                orderId = id,
-                koreanName = item.koreanName,
-                chineseName = item.chineseName,
-                category = if (item.category == ItemCategory.BEVERAGE) {
-                    ItemCategory.BEVERAGE.name
-                } else {
-                    ItemCategory.FOOD.name
-                },
-                quantity = item.quantity,
-                unitHint = item.unitHint,
-                isDone = item.isDone,
-                isCancelled = item.isCancelled,
-                sortIndex = item.sortIndex,
-                rawLine = item.rawLine
-            )
-        }
+        allItems.sortedBy { it.sortIndex }.map { item -> item.toItemEntity(id) }
 
     private fun parseKind(raw: String): OrderKind = when (raw) {
         OrderKind.REPRINT.name -> OrderKind.REPRINT
+        OrderKind.TABLE_MOVE.name -> OrderKind.TABLE_MOVE
         OrderKind.NEW.name -> OrderKind.NEW
         else -> OrderKind.UNKNOWN
     }

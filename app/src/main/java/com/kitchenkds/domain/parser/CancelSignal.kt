@@ -40,6 +40,21 @@ object CancelSignal {
         return s.trim()
     }
 
+    /** 取消行里的数量： "-2취소" → 2；没有数字时按 1 份处理 */
+    private val cancelQty = Regex("(?<![0-9])([0-9]{1,3})\\s*(?:취\\s*소)")
+
+    /**
+     * 【V5.5】解析「退几份」。
+     *   "볶음밥         -1취소" → 1
+     *   "볶음밥         -2취소" → 2
+     *   "볶음밥취소"            → 1（POS 只打菜名+취소）
+     */
+    fun extractCancelQuantity(raw: String): Int {
+        val m = cancelQty.find(raw) ?: return 1
+        val v = m.groupValues[1].toIntOrNull() ?: return 1
+        return v.coerceIn(1, 99)
+    }
+
     /** 菜名比较：忽略空格与大小写（打印机常插对齐空格） */
     fun sameDish(a: String, b: String): Boolean {
         val na = a.replace(Regex("\\s+"), "").uppercase()

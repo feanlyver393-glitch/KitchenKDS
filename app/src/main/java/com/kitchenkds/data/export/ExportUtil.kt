@@ -65,6 +65,10 @@ object ExportUtil {
                 .append("  ").append(kindLabel(order.kind))
                 .append("  ").append(if (order.isCompleted) "已完成" else "进行中")
                 .append('\n')
+            // 【V5.5】移桌单标出来源桌，事后对账能看出这张卡是搬过来的
+            order.movedFromTable?.let { from ->
+                sb.append("    移桌: ").append(from).append(" → ").append(order.tableNo).append('\n')
+            }
             sb.append("    下单: ").append(timeFmt.format(Date(order.receivedAtMillis)))
             order.completedAtMillis?.let {
                 sb.append("    完成: ").append(timeFmt.format(Date(it)))
@@ -203,6 +207,7 @@ object ExportUtil {
     private fun kindLabel(kind: OrderKind): String = when (kind) {
         OrderKind.NEW -> "新单"
         OrderKind.REPRINT -> "重打"
+        OrderKind.TABLE_MOVE -> "移桌"
         OrderKind.UNKNOWN -> "订单"
     }
 }

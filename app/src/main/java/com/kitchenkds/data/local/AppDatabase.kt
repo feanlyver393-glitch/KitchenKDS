@@ -19,7 +19,7 @@ import com.kitchenkds.data.local.entity.OrderItemEntity
  */
 @Database(
     entities = [OrderEntity::class, OrderItemEntity::class],
-    version = 2,
+    version = 3,
     exportSchema = true
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -41,6 +41,16 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * V5.5：orders 增加 movedFromTable（移桌来源桌号）。
+         * 只加可空列，历史数据自动为 NULL，不会破坏已有单据。
+         */
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE orders ADD COLUMN movedFromTable TEXT")
+            }
+        }
+
         @Volatile
         private var instance: AppDatabase? = null
 
@@ -51,7 +61,7 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     DB_NAME
                 )
-                    .addMigrations(MIGRATION_1_2)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                     .setJournalMode(JournalMode.WRITE_AHEAD_LOGGING)
                     .build()
                     .also { instance = it }

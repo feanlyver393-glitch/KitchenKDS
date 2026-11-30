@@ -35,6 +35,17 @@ abstract class OrderDao {
     )
     abstract suspend fun loadLatestActiveByTable(tableNo: String): OrderWithItems?
 
+    /**
+     * 【V5.5】该桌号下**所有**未完成订单（NEW 首单 + 全部 REPRINT 加单），新的在前。
+     * 退菜 / 移桌都必须按整桌看，不能只看最新一张子单。
+     */
+    @Transaction
+    @Query(
+        "SELECT * FROM orders WHERE tableNo = :tableNo AND isCompleted = 0 " +
+            "ORDER BY receivedAtMillis DESC, seq DESC"
+    )
+    abstract suspend fun loadActiveByTable(tableNo: String): List<OrderWithItems>
+
     @Query("SELECT * FROM orders ORDER BY receivedAtMillis ASC")
     abstract suspend fun loadAllOrders(): List<OrderEntity>
 
@@ -69,6 +80,14 @@ abstract class OrderDao {
 
     @Query("UPDATE order_items SET quantity = :quantity WHERE id = :itemId")
     abstract suspend fun setItemQuantity(itemId: String, quantity: Int)
+
+    /** 【V5.5】移桌：整单改桌号，并记录来源桌 */
+    @Query("UPDATE orders SET tableNo = :toTable, movedFromTable = :fromTable WHERE id = :orderId")
+    abstract suspend fun retable(orderId: String, toTable: String, fromTable: String)
+
+    /** 【V5.5】部分移桌：把单个菜品挂到目标订单下 */
+    @Query("UPDATE order_items SET orderId = :targetOrderId WHERE id = :itemId")
+    abstract suspend fun moveItemToOrder(itemId: String, targetOrderId: String)
 
     /** V4：取消单合并 —— 标记取消 + 数量归位，一条事务 */
     @Transaction

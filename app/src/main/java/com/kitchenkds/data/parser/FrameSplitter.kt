@@ -25,6 +25,12 @@ class FrameSplitter {
         private const val MAX_LINES_PER_FRAME = 300
         private val markerRegex =
             Regex("\\[\\s*(재\\s*주\\s*문\\s*서|주\\s*문\\s*서)\\s*\\]|^\\s*(재\\s*주\\s*문\\s*서|주\\s*문\\s*서)\\s*$")
+
+        /** 【V5.5】Easy POS 移桌帧头： "! [테이블이동]" */
+        private val tableMoveHeader = Regex("테\\s*이\\s*블\\s*이\\s*동")
+
+        /** 移桌帧里紧随其后的两行： "-3" / "- 7" */
+        private val signedTableLine = Regex("^\\s*-\\s*(\\d{1,3})\\s*$")
     }
 
     private val buffer = ArrayList<String>()
@@ -50,6 +56,27 @@ class FrameSplitter {
         val frames = ArrayList<RawFrame>(2)
         for (line in lines) {
             lastActivity = nowMillis
+
+            // ① 移桌帧头：优先于普通噪声过滤，否则整帧会被当成"未知小票"
+            if (tableMoveHeader.containsMatchIn(line)) {
+                if (buffer.isNotEmpty()) {
+                    frames.add(snapshot(kind, System.currentTimeMillis()))
+                    buffer.clear()
+                }
+                kind = OrderKind.TABLE_MOVE
+                buffer.add(line.trim())
+                continue
+            }
+
+            // ② 移桌帧里的 "-3" / "-7" 不能进噪声过滤器（"-12" 会被当成纯数字行丢掉）
+            if (kind == OrderKind.TABLE_MOVE &&
+                buffer.size in 1..2 &&
+                signedTableLine.matches(line)
+            ) {
+                buffer.add(line.trim())
+                continue
+            }
+
             if (markerRegex.containsMatchIn(line)) {
                 if (buffer.isNotEmpty()) {
                     frames.add(snapshot(kind, System.currentTimeMillis()))

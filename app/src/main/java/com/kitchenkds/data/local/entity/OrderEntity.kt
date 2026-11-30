@@ -35,5 +35,11 @@ data class OrderEntity(
     val totalQuantity: Int,
 
     /** 打印机原始文本，事后补词 / 追溯的唯一凭证 */
-    val rawText: String
+    val rawText: String,
+
+    /**
+     * 【V5.5】移桌单的来源桌号（普通单为 NULL）。
+     * 卡片头会显示 "3→7"，让后厨知道这张卡是从哪张桌挪过来的。
+     */
+    val movedFromTable: String? = null
 )

@@ -167,6 +167,19 @@ fun OrderCard(
                         softWrap = false,
                         overflow = TextOverflow.Visible
                     )
+                    // 【V5.5】移桌来源：3→7，让后厨知道这张卡是从哪桌挪过来的
+                    val movedFrom = order.movedFromTable
+                    if (!movedFrom.isNullOrBlank()) {
+                        Spacer(Modifier.width(4.dp))
+                        Text(
+                            text = movedFrom + "→" + order.tableNo,
+                            color = Color.Black.copy(alpha = 0.62f),
+                            fontSize = timeSize,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
                     Spacer(Modifier.weight(1f))
                     Text(
                         text = clockText,

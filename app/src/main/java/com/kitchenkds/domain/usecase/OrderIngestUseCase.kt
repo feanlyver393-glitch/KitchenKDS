@@ -5,25 +5,26 @@ import com.kitchenkds.data.parser.RawFrame
 import com.kitchenkds.data.repository.OrderRepository
 import com.kitchenkds.domain.model.Order
 import com.kitchenkds.domain.model.OrderItem
+import com.kitchenkds.domain.model.OrderKind
 import com.kitchenkds.domain.model.StapleGrouping
 import com.kitchenkds.domain.parser.CancelMatcher
 import com.kitchenkds.domain.parser.CancelSignal
 
 /**
- * 入库前的"取消 / 重单"合并闸门（V4 核心业务逻辑）。
+ * 入库前的"取消 / 重单 / 移桌"闸门（V5.5）。
  *
- * 三种情形：
+ *  ① 取消单（-N취소）
+ *     → 在该桌**所有**未完成订单里倒序找目标（未出餐优先、已出餐兜底）
+ *     → 按份数扣减；扣完则打 isCancelled（UI 双红线）；整单全取消则收卡
  *
- *  ① 取消单（含 취소）
- *     → 找该桌最新未完成单，把对应菜品 isCancelled = true
- *     → 整单都是取消项时 **不插入新卡**，直接 return
+ *  ② 取消后重新下单 → 复活同名菜（同样按整桌范围）
  *
- *  ② 取消后重新下单（正常单，且原单里同名菜是 isCancelled = true）
- *     → 还原 isCancelled = false、数量更新为新单数量
- *     → 全部菜都被还原时 **不插入新卡**
+ *  ③ Easy POS 移桌帧（TABLE_MOVE）
+ *     → 情况 A：整桌迁移（改桌号 + 记录来源桌）
+ *     → 情况 B：部分迁移（按份数搬运，保留出餐状态）
+ *     → 情况 C：源桌已无活跃单 → 以目标桌入库兜底，绝不产生 ? 号单
  *
- *  ③ 纯新单 / 混合单
- *     → 剩下的菜组装成新卡插入
+ *  ④ 纯新单 / 混合单 → 剩下的菜组装成新卡插入
  */
 class OrderIngestUseCase(
     private val repository: OrderRepository,
@@ -43,32 +44,31 @@ class OrderIngestUseCase(
 
     suspend fun ingest(frame: RawFrame, seq: Int): Outcome {
         val order = assembleOrderUseCase.invoke(frame, seq) ?: return Outcome(false)
+
+        // ── 移桌帧：不进普通单据流程 ──
+        if (order.kind == OrderKind.TABLE_MOVE) return handleTableMove(order, seq)
+
         if (order.allItems.isEmpty()) return Outcome(false)
 
         val cancelItems = order.allItems.filter { CancelSignal.isCancelLine(it.koreanName) }
         val normalItems = order.allItems.filterNot { CancelSignal.isCancelLine(it.koreanName) }
 
-        val target = repository.latestActiveByTable(order.tableNo)
         var cancelled = 0
         var revived = 0
 
-        // ── ① 处理取消项 ──
+        // ── ① 处理取消项（整桌范围匹配） ──
         if (cancelItems.isNotEmpty()) {
-            if (target == null) {
-                // 找不到原单：宁可丢弃，也不能让"取消"变成一张真订单
-                RingLog.w(TAG, "cancel without active order, dropped. table=" + order.tableNo)
-                return Outcome(false, cancelItems.size, 0, order.tableNo)
-            }
             for (cancel in cancelItems) {
                 val realName = CancelSignal.stripCancel(cancel.koreanName)
                 if (realName.isEmpty()) continue
-                // 【V4.3】三级模糊兜底：精确名 → 基础名/前缀 → 词典中文名
-                val hit = repository.resolveCancelTarget(order.tableNo, realName)
-                if (hit != null) {
-                    repository.markItemCancelled(hit.id)
+                val qty = CancelSignal.extractCancelQuantity(
+                    cancel.rawLine.ifBlank { cancel.koreanName }
+                )
+                val hit = repository.findCancelTarget(order.tableNo, realName)
+                if (hit != null && repository.applyCancel(hit, qty)) {
                     cancelled++
                 } else {
-                    RingLog.w(TAG, "cancel target not found: " + realName)
+                    RingLog.w(TAG, "cancel target not found: " + realName + " table=" + order.tableNo)
                 }
             }
             // 纯取消单：到此为止，绝不插入新卡
@@ -78,11 +78,12 @@ class OrderIngestUseCase(
             }
         }
 
-        // ── ② 正常项：先尝试"复活"原单里被取消的同名菜 ──
+        // ── ② 正常项：先尝试"复活"该桌任一未完成单里被取消的同名菜 ──
+        val candidates = repository.activeOrdersByTable(order.tableNo).flatMap { it.allItems }
         val remaining = ArrayList<OrderItem>(normalItems.size)
         for (item in normalItems) {
             val hit = CancelMatcher.findTarget(
-                candidates = target?.allItems.orEmpty(),
+                candidates = candidates,
                 cancelName = item.koreanName,
                 includeCancelled = true
             )
@@ -96,14 +97,10 @@ class OrderIngestUseCase(
         }
 
         if (remaining.isEmpty()) {
-            // 全部都被复活，没有新菜
             return Outcome(false, cancelled, revived, order.tableNo)
         }
 
-        // ── ②.5 【V5.3】同桌归拢 ──
-        // 场景：先点了"볶음밥 1"，之后收银员再单独打一张"곱배기 1 추가"。
-        // 如果直接当新卡插入，桌上会出现一张只有"主食加倍"的孤卡，后厨对不上主食。
-        // 规则：整张加单只含主食加倍 + 该桌已有主食 → 直接并入那张卡（照样响铃）。
+        // ── ②.5 同桌归拢：整张加单只有「主食加倍」且该桌已有主食 → 并入那张卡 ──
         if (remaining.all { StapleGrouping.isDoubler(it) } &&
             repository.appendDoublersToTable(order.tableNo, remaining)
         ) {
@@ -111,7 +108,6 @@ class OrderIngestUseCase(
                 TAG,
                 "doubler merged into table card: table=" + order.tableNo + " items=" + remaining.size
             )
-            // inserted = true：来单提示音照常响，后厨知道"又加了份加倍"
             return Outcome(true, cancelled, revived, order.tableNo)
         }
 
@@ -131,4 +127,77 @@ class OrderIngestUseCase(
         )
         return Outcome(true, cancelled, revived, order.tableNo)
     }
+
+    // ───────────────── 移桌 ─────────────────
+
+    private suspend fun handleTableMove(order: Order, seq: Int): Outcome {
+        val from = order.movedFromTable.orEmpty()
+        val to = order.tableNo
+        if (from.isBlank() || to.isBlank() || from == to) {
+            RingLog.w(TAG, "table move invalid from=[" + from + "] to=[" + to + "]")
+            return Outcome(false, tableNo = to)
+        }
+
+        val sourceOrders = repository.activeOrdersByTable(from)
+        val movedItems = order.allItems
+
+        // ── 情况 C：源桌在 KDS 里已无未完成单 ──
+        if (sourceOrders.isEmpty()) {
+            if (movedItems.isEmpty()) {
+                RingLog.w(TAG, "table move " + from + " -> " + to + " without source and without items")
+                return Outcome(false, tableNo = to)
+            }
+            val fallback = Order.assemble(
+                tableNo = to,
+                kind = OrderKind.TABLE_MOVE,
+                receivedAtMillis = order.receivedAtMillis,
+                seq = seq,
+                items = movedItems
+            ).copy(movedFromTable = from)
+            repository.save(fallback, "")
+            RingLog.w(
+                TAG,
+                "move fallback (no source): inserted at " + to + " items=" + movedItems.size + " from=" + from
+            )
+            return Outcome(true, tableNo = to)
+        }
+
+        val sourceItems = sourceOrders.flatMap { it.allItems }.filter { !it.isCancelled }
+        val wholeMove = movedItems.isEmpty() || sameItemSet(sourceItems, movedItems)
+
+        // ── 情况 A：整桌迁移 ──
+        if (wholeMove) {
+            for (src in sourceOrders) repository.retable(src.id, to, from)
+            RingLog.d(
+                TAG,
+                "move whole table " + from + " -> " + to + " orders=" + sourceOrders.size +
+                    " items=" + sourceItems.size
+            )
+            return Outcome(true, tableNo = to)
+        }
+
+        // ── 情况 B：部分迁移 ──
+        val target = repository.ensureMoveTargetOrder(to, from, seq)
+        val movedQty = repository.moveItems(from, target, movedItems)
+        RingLog.d(
+            TAG,
+            "move partial " + from + " -> " + to + " movedQty=" + movedQty +
+                " sourceOrders=" + sourceOrders.size
+        )
+        return Outcome(true, tableNo = to)
+    }
+
+    /** 源桌活跃菜品与移桌单里的菜品集合是否完全一致（名称 + 数量） */
+    private fun sameItemSet(source: List<OrderItem>, moved: List<OrderItem>): Boolean {
+        if (source.size != moved.size) return false
+        val a = source.groupBy { normalizeName(it.koreanName) }
+            .mapValues { entry -> entry.value.sumOf { it.quantity } }
+        val b = moved.groupBy { normalizeName(it.koreanName) }
+            .mapValues { entry -> entry.value.sumOf { it.quantity } }
+        if (a.keys != b.keys) return false
+        return a.all { (key, qty) -> b[key] == qty }
+    }
+
+    private fun normalizeName(raw: String): String =
+        raw.replace(Regex("\\s+"), "").uppercase()
 }
