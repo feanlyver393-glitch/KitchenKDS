@@ -54,6 +54,12 @@ class AppPreferences(private val context: Context) {
         val KEY_SOUND_TIMES = intPreferencesKey("sound_times")
         val KEY_SOUND_INTERVAL = intPreferencesKey("sound_interval_sec")
 
+        // V5.4 云端诊断与数据同步
+        val KEY_LOG_UPLOAD_ENABLED = booleanPreferencesKey("log_upload_enabled")
+        val KEY_LOG_UPLOAD_REPO = stringPreferencesKey("log_upload_repo")
+        val KEY_LOG_UPLOAD_TOKEN = stringPreferencesKey("log_upload_token")
+        val KEY_LOG_UPLOAD_LAST_DATE = stringPreferencesKey("log_upload_last_date")
+
         val KEY_AUTO_RESET_ENABLED = booleanPreferencesKey("auto_reset_enabled")
         val KEY_AUTO_RESET_HOUR = intPreferencesKey("auto_reset_hour")
         val KEY_AUTO_RESET_MINUTE = intPreferencesKey("auto_reset_minute")
@@ -81,6 +87,10 @@ class AppPreferences(private val context: Context) {
                 soundUseAlarmChannel = p[KEY_SOUND_ALARM_CHANNEL] ?: true,
                 soundTimes = p[KEY_SOUND_TIMES] ?: 2,
                 soundIntervalSec = p[KEY_SOUND_INTERVAL] ?: 1,
+                logUploadEnabled = p[KEY_LOG_UPLOAD_ENABLED] ?: false,
+                logUploadRepo = p[KEY_LOG_UPLOAD_REPO] ?: "",
+                logUploadToken = p[KEY_LOG_UPLOAD_TOKEN] ?: "",
+                logUploadLastDate = p[KEY_LOG_UPLOAD_LAST_DATE] ?: "",
                 autoResetEnabled = p[KEY_AUTO_RESET_ENABLED] ?: false,
                 autoResetHour = p[KEY_AUTO_RESET_HOUR] ?: 4,
                 autoResetMinute = p[KEY_AUTO_RESET_MINUTE] ?: 0
@@ -154,6 +164,23 @@ class AppPreferences(private val context: Context) {
     suspend fun setSoundInterval(seconds: Int) = edit {
         it[KEY_SOUND_INTERVAL] =
             seconds.coerceIn(UiSettings.SOUND_INTERVAL_MIN, UiSettings.SOUND_INTERVAL_MAX)
+    }
+
+    // ── V5.4 云端诊断与数据同步 ──
+
+    suspend fun setLogUploadEnabled(enabled: Boolean) = edit {
+        it[KEY_LOG_UPLOAD_ENABLED] = enabled
+    }
+
+    /** 保存仓库 / Token（空串表示"使用内置默认值"） */
+    suspend fun setLogUploadConfig(repo: String, token: String) = edit {
+        it[KEY_LOG_UPLOAD_REPO] = repo.trim()
+        it[KEY_LOG_UPLOAD_TOKEN] = token.trim()
+    }
+
+    /** 记录自动上传成功日期，避免同一天重复上传 */
+    suspend fun setLogUploadLastDate(date: String) = edit {
+        it[KEY_LOG_UPLOAD_LAST_DATE] = date.trim()
     }
 
     suspend fun setAutoReset(enabled: Boolean, hour: Int, minute: Int) = edit {

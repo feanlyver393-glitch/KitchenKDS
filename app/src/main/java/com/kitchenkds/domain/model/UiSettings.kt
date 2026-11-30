@@ -56,7 +56,17 @@ data class UiSettings(
     // ── V4 定时重置 ──
     val autoResetEnabled: Boolean = false,
     val autoResetHour: Int = 4,
-    val autoResetMinute: Int = 0
+    val autoResetMinute: Int = 0,
+
+    // ── V5.4 云端诊断与数据同步（GitHub Contents API） ──
+    /** 每日闭店自动上传开关 */
+    val logUploadEnabled: Boolean = false,
+    /** 目标仓库 owner/repo；空串 = 回退 BuildConfig.DEFAULT_LOG_REPO */
+    val logUploadRepo: String = "",
+    /** GitHub Token；空串 = 回退 BuildConfig.DEFAULT_LOG_TOKEN */
+    val logUploadToken: String = "",
+    /** 上次自动上传日期 yyyy-MM-dd（保证"每天只传一次"） */
+    val logUploadLastDate: String = ""
 ) {
     /** 卡片宽度可选档位（180 ~ 900，步进 20dp） */
     val cardWidthSteps: List<Float>
@@ -116,6 +126,9 @@ data class UiSettings(
         soundTimes = soundTimes.coerceIn(SOUND_TIMES_MIN, SOUND_TIMES_MAX),
         soundIntervalSec = soundIntervalSec.coerceIn(SOUND_INTERVAL_MIN, SOUND_INTERVAL_MAX),
         autoResetHour = autoResetHour.coerceIn(0, 23),
-        autoResetMinute = autoResetMinute.coerceIn(0, 59)
+        autoResetMinute = autoResetMinute.coerceIn(0, 59),
+        logUploadRepo = logUploadRepo.trim(),
+        logUploadToken = logUploadToken.trim(),
+        logUploadLastDate = logUploadLastDate.trim()
     )
 }

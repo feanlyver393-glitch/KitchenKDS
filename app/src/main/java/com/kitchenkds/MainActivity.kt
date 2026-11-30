@@ -6,12 +6,12 @@ import android.view.View
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.viewModels
 import androidx.compose.runtime.getValue
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.lifecycle.viewmodel.compose.viewModel
 import com.kitchenkds.ui.KdsApp
 import com.kitchenkds.ui.theme.KitchenKdsTheme
 import com.kitchenkds.ui.viewmodel.KdsViewModel
@@ -31,6 +31,22 @@ import com.kitchenkds.ui.viewmodel.KdsViewModelFactory
  */
 class MainActivity : ComponentActivity() {
 
+    /**
+     * 把 ViewModel 提到 Activity 层：onStop（App 切后台）时需要它触发
+     * 「每日闭店静默同步」。Compose 里仍然复用同一个实例。
+     */
+    private val kdsViewModel: KdsViewModel by viewModels {
+        val app = application as KitchenKdsApp
+        KdsViewModelFactory(
+            application = app,
+            hub = app.serialHub,
+            repository = app.orderRepository,
+            ingestUseCase = app.ingestUseCase,
+            preferences = app.preferences,
+            soundPlayer = app.soundPlayer
+        )
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
@@ -40,25 +56,20 @@ class MainActivity : ComponentActivity() {
         WindowCompat.setDecorFitsSystemWindows(window, false)
         enterImmersiveFullscreen()
 
-        val app = application as KitchenKdsApp
-
         setContent {
-            val vm: KdsViewModel = viewModel(
-                factory = KdsViewModelFactory(
-                    application = app,
-                    hub = app.serialHub,
-                    repository = app.orderRepository,
-                    ingestUseCase = app.ingestUseCase,
-                    preferences = app.preferences,
-                    soundPlayer = app.soundPlayer
-                )
-            )
+            val vm = kdsViewModel
             val state by vm.uiState.collectAsStateWithLifecycle()
 
             KitchenKdsTheme(themeMode = state.settings.themeMode) {
                 KdsApp(vm)
             }
         }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        // V5.4：App 切后台当作"空闲"，满足条件就静默同步当日数据
+        kdsViewModel.onAppBackground()
     }
 
     override fun onResume() {

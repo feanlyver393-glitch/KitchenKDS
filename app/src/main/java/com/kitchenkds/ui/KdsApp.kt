@@ -53,7 +53,11 @@ fun KdsApp(vm: KdsViewModel) {
                 onOpenSettings = { vm.navigate(Screen.Settings) },
                 onItemToggle = vm::onItemToggle,
                 onStrikeThrough = vm::onStrikeThrough,
-                onLaunchSilentUpdateCheck = { vm.checkUpdateSilently() }
+                onLaunchSilentUpdateCheck = {
+                    // 首次进入主界面：静默查更新 + 静默补一次自动云同步（都失败静默）
+                    vm.checkUpdateSilently()
+                    vm.maybeAutoUpload("launch")
+                }
             )
 
             Screen.History -> HistoryScreen(

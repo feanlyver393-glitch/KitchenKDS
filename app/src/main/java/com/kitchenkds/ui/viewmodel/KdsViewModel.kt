@@ -10,6 +10,7 @@ import com.kitchenkds.BuildConfig
 import com.kitchenkds.core.audio.AlertSoundPlayer
 import com.kitchenkds.core.audio.CustomSoundStore
 import com.kitchenkds.core.update.AppUpdater
+import com.kitchenkds.data.cloud.LogCloudUploader
 import com.kitchenkds.core.log.RingLog
 import com.kitchenkds.data.export.ExportUtil
 import com.kitchenkds.data.parser.RawFrame
@@ -79,6 +80,22 @@ class KdsViewModel(
     private val _updateState = MutableStateFlow(UpdateUiState())
     val updateState: StateFlow<UpdateUiState> = _updateState.asStateFlow()
     private var silentUpdateChecked = false
+
+    // ───────────────── V5.4 云端诊断与数据同步 ─────────────────
+
+    data class CloudSyncUiState(
+        val running: Boolean = false,
+        val step: String = "",
+        val lastMessage: String = "",
+        val lastSuccess: Boolean = false
+    )
+
+    private val cloudUploader by lazy { LogCloudUploader(getApplication()) }
+    private val _cloudSync = MutableStateFlow(CloudSyncUiState())
+    val cloudSync: StateFlow<CloudSyncUiState> = _cloudSync.asStateFlow()
+
+    /** 本次进程是否已经尝试过自动上传（失败也不反复重试，避免刷屏） */
+    private var autoUploadTried = false
 
     /** 已下载好的安装包：用户去授权「安装未知应用」后可以再次拉起安装器，不必重新下载 */
     private var downloadedApk: java.io.File? = null
@@ -383,6 +400,119 @@ class KdsViewModel(
             )
         )
     }
+
+    // ───────────────── V5.4 云端诊断与数据同步 ─────────────────
+
+    /** 一键上传：手动触发，过程与结果都给 UI / Toast */
+    fun uploadDiagnosticsNow() {
+        if (_cloudSync.value.running) return
+        viewModelScope.launch {
+            _cloudSync.value = CloudSyncUiState(running = true, step = "准备数据…")
+            val settings = settingsFlow.value
+            val orders = runCatching { repository.snapshotAll() }.getOrDefault(emptyList())
+            cloudUploader.upload(settings, orders).collect { state ->
+                when (state) {
+                    is LogCloudUploader.State.Preparing ->
+                        _cloudSync.value = _cloudSync.value.copy(step = "打包日志与订单…")
+                    is LogCloudUploader.State.Uploading ->
+                        _cloudSync.value = _cloudSync.value.copy(
+                            step = state.step + "  (" + (state.index + 1) + "/" + state.total + ")"
+                        )
+                    is LogCloudUploader.State.Success -> {
+                        _cloudSync.value = CloudSyncUiState(
+                            running = false,
+                            step = "",
+                            lastMessage = state.message,
+                            lastSuccess = true
+                        )
+                        preferences.setLogUploadLastDate(todayStamp())
+                        _toast.tryEmit("上传成功：" + state.message)
+                    }
+                    is LogCloudUploader.State.Failure -> {
+                        _cloudSync.value = CloudSyncUiState(
+                            running = false,
+                            step = "",
+                            lastMessage = state.message,
+                            lastSuccess = false
+                        )
+                        _toast.tryEmit(state.message)
+                    }
+                }
+            }
+        }
+    }
+
+    fun setLogUploadEnabled(enabled: Boolean) {
+        viewModelScope.launch(Dispatchers.IO) { preferences.setLogUploadEnabled(enabled) }
+    }
+
+    /** 保存高级配置（空串表示使用 local.properties 预置的默认值） */
+    fun saveLogUploadConfig(repo: String, token: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            preferences.setLogUploadConfig(repo, token)
+            _toast.tryEmit("云端同步配置已保存")
+        }
+    }
+
+    /**
+     * 每日自动同步：凌晨 02:00 之后、当天还没成功传过时静默上传一次。
+     * 失败只写 RingLog，绝不弹窗打扰后厨。
+     * @param reason "launch"（主界面首次进入）/ "background"（App 切后台）
+     */
+    fun maybeAutoUpload(reason: String) {
+        val settings = settingsFlow.value
+        if (!settings.logUploadEnabled) return
+        if (!cloudUploader.isConfigured(settings)) return
+        if (_cloudSync.value.running) return
+        if (autoUploadTried) return
+
+        val now = System.currentTimeMillis()
+        val today = todayStamp()
+        if (settings.logUploadLastDate == today) return
+        val hour = java.util.Calendar.getInstance().apply { timeInMillis = now }
+            .get(java.util.Calendar.HOUR_OF_DAY)
+        // "闭店后"：02:00 之前不触发，避免白天点单中途突然跑满带宽
+        if (hour < 2) return
+
+        autoUploadTried = true
+        RingLog.d(TAG, "auto upload start (" + reason + ") today=" + today)
+        viewModelScope.launch {
+            _cloudSync.value = CloudSyncUiState(running = true, step = "自动同步中…")
+            val orders = runCatching { repository.snapshotAll() }.getOrDefault(emptyList())
+            var ok = false
+            var message = ""
+            cloudUploader.upload(settings, orders).collect { state ->
+                when (state) {
+                    is LogCloudUploader.State.Success -> {
+                        ok = true
+                        message = state.message
+                    }
+                    is LogCloudUploader.State.Failure -> message = state.message
+                    else -> Unit
+                }
+            }
+            _cloudSync.value = CloudSyncUiState(
+                running = false,
+                step = "",
+                lastMessage = if (ok) "自动同步完成：" + message else message,
+                lastSuccess = ok
+            )
+            if (ok) {
+                preferences.setLogUploadLastDate(today)
+            } else {
+                // 静默失败：只留痕，不打扰
+                RingLog.w(TAG, "auto upload failed (silent): " + message)
+            }
+        }
+    }
+
+    /** App 进入后台：满足条件就静默同步一次 */
+    fun onAppBackground() {
+        maybeAutoUpload("background")
+    }
+
+    private fun todayStamp(): String =
+        java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date())
 
     // ───────────────── V5.1 在线更新（GitHub Releases） ─────────────────
 

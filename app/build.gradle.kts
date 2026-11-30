@@ -1,9 +1,26 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
     id("com.google.devtools.ksp")
 }
+
+/**
+ * 诊断日志云同步的预置配置：从项目根目录 local.properties 读取（该文件不进版本库）。
+ * 文件不存在、字段缺失、值为空 —— 一律回退空串，保证 CI / 云端流水线编译不报错。
+ */
+val localProps = Properties().apply {
+    val file = rootProject.file("local.properties")
+    if (file.exists()) {
+        file.inputStream().use { load(it) }
+    }
+}
+
+/** 把任意字符串安全地写成 Kotlin/Java 字符串字面量（转义反斜杠与引号） */
+fun asStringLiteral(value: String): String =
+    "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
 
 android {
     namespace = "com.kitchenkds"
@@ -15,9 +32,21 @@ android {
         targetSdk = 34
         // V5.1.0 / versionCode 9：在线更新（OTA）首个构建。
         // 每次发版只改这两个值，GitHub Release 的 tag 用 v<versionName> 即可被 AppUpdater 正确识别。
-        versionCode = 11
-        versionName = "5.3.0"
+        versionCode = 12
+        versionName = "5.4.0"
         vectorDrawables { useSupportLibrary = true }
+
+        // V5.4 云端诊断与数据同步：默认仓库 / 令牌（留空则走设置页手填）
+        buildConfigField(
+            "String",
+            "DEFAULT_LOG_REPO",
+            asStringLiteral(localProps.getProperty("LOG_UPLOAD_REPO", ""))
+        )
+        buildConfigField(
+            "String",
+            "DEFAULT_LOG_TOKEN",
+            asStringLiteral(localProps.getProperty("LOG_UPLOAD_TOKEN", ""))
+        )
     }
 
     buildTypes {

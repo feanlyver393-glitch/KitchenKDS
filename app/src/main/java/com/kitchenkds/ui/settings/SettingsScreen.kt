@@ -131,6 +131,10 @@ fun SettingsScreen(
         ) { Chevron() }
 
         KdsDivider()
+        GroupLabel("云端诊断与数据同步")
+        CloudSyncSection(settings = s, vm = vm)
+
+        KdsDivider()
         GroupLabel("软件版本与更新")
 
         Row(
