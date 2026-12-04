@@ -11,6 +11,7 @@ import com.kitchenkds.domain.model.ItemCategory
 import com.kitchenkds.domain.model.Order
 import com.kitchenkds.domain.model.OrderItem
 import com.kitchenkds.domain.model.OrderKind
+import com.kitchenkds.domain.order.ReprintDeduplicator
 
 /**
  * 领域入口：把一帧原始文本行，变成一张可上屏的 Order。
@@ -54,7 +55,8 @@ class AssembleOrderUseCase {
         }
 
         val tableNo = TableNoExtractor.extract(body)
-        val merged = collectItems(body)
+        val collected = collectItems(body)
+        val merged = collected.items
         if (merged.isEmpty()) {
             RingLog.w(TAG, "frame has no items, dropped")
             return null
@@ -74,7 +76,7 @@ class AssembleOrderUseCase {
             receivedAtMillis = frame.receivedAtMillis,
             seq = seq,
             items = merged
-        )
+        ).copy(hasCompactReprintAdd = collected.hasCompactAdd)
     }
 
     // ───────────────── 移桌帧 ─────────────────
@@ -114,7 +116,8 @@ class AssembleOrderUseCase {
         }
 
         val folded = OrderLineParser.foldWrappedLines(itemLines)
-        val movedItems = collectItems(folded)
+        val collected = collectItems(folded)
+        val movedItems = collected.items
         val order = Order.assemble(
             tableNo = to,
             kind = OrderKind.TABLE_MOVE,
@@ -126,17 +129,27 @@ class AssembleOrderUseCase {
             TAG,
             "table move " + from + " -> " + to + " movedItems=" + movedItems.size
         )
-        return order.copy(movedFromTable = from)
+        return order.copy(
+            movedFromTable = from,
+            hasCompactReprintAdd = collected.hasCompactAdd
+        )
     }
 
     // ───────────────── 公共解析 ─────────────────
 
+    /** collectItems 的结果：菜品列表 + 是否出现过"1추가"这种紧凑重打后缀 */
+    private class CollectedItems(val items: List<OrderItem>, val hasCompactAdd: Boolean)
+
     /** 把若干行解析成 OrderItem 列表（含同菜合并） */
-    private fun collectItems(body: List<String>): List<OrderItem> {
+    private fun collectItems(body: List<String>): CollectedItems {
         val collected = ArrayList<OrderItem>(body.size)
         var sortIndex = 0
+        var hasCompactAdd = false
 
         for (line in body) {
+            // 【V5.6】POS 重打特征：数量紧贴 추가（"1추가"），正常加单是 "1 추가"
+            if (ReprintDeduplicator.isCompactAddLine(line)) hasCompactAdd = true
+
             val parsed = OrderLineParser.parse(line) ?: continue
 
             // 【V4.2】先洗掉行尾的「追加」状态（향라오징어 1 추가 → 향라오징어），再查词典
@@ -172,7 +185,7 @@ class AssembleOrderUseCase {
             )
         }
 
-        return mergeSameItems(collected)
+        return CollectedItems(mergeSameItems(collected), hasCompactAdd)
     }
 
     private fun isMarkerLine(line: String): Boolean {

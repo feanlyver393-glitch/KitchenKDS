@@ -23,7 +23,13 @@ data class Order(
     val completedAtMillis: Long? = null,
 
     /** 【V5.5】移桌单的来源桌号（3→7 里的 3），普通单为 null */
-    val movedFromTable: String? = null
+    val movedFromTable: String? = null,
+
+    /**
+     * 【V5.6】本单是否出现过"数字紧贴 추가"（POS 重打特征：1추가，正常加单是 1 추가）。
+     * 只在入库去重时使用，不入库、不影响 UI。
+     */
+    val hasCompactReprintAdd: Boolean = false
 ) {
     /** 只读合并视图，供统计使用 */
     val allItems: List<OrderItem> get() = foodItems + beverageItems

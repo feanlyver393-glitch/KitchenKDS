@@ -32,8 +32,8 @@ android {
         targetSdk = 34
         // V5.1.0 / versionCode 9：在线更新（OTA）首个构建。
         // 每次发版只改这两个值，GitHub Release 的 tag 用 v<versionName> 即可被 AppUpdater 正确识别。
-        versionCode = 13
-        versionName = "5.5.0"
+        versionCode = 14
+        versionName = "5.6.0"
         vectorDrawables { useSupportLibrary = true }
 
         // V5.4 云端诊断与数据同步：默认仓库 / 令牌（留空则走设置页手填）
@@ -134,6 +134,9 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
 
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.0.4")
+
+    // V5.6：重打去重规则的单元测试（纯 JVM，不依赖 Android）
+    testImplementation("junit:junit:4.13.2")
 
     debugImplementation("androidx.compose.ui:ui-tooling")
 }

@@ -7,6 +7,7 @@ import com.kitchenkds.domain.model.Order
 import com.kitchenkds.domain.model.OrderItem
 import com.kitchenkds.domain.model.OrderKind
 import com.kitchenkds.domain.model.StapleGrouping
+import com.kitchenkds.domain.order.ReprintDeduplicator
 import com.kitchenkds.domain.parser.CancelMatcher
 import com.kitchenkds.domain.parser.CancelSignal
 
@@ -55,6 +56,36 @@ class OrderIngestUseCase(
 
         var cancelled = 0
         var revived = 0
+
+        // ── ⓪ 【V5.6】重打幂等去重 ──
+        // 收银员点"厨房重打 / 重新保存桌台"时，POS 会再发一张内容相同的 REPRINT：
+        // 菜品顺序被按商品库重排、数量与 추가 之间的空格消失（1추가）。
+        // 命中「同桌活跃单 + 窗口内 + 签名一致」→ 静默丢弃：不 save、不改数量、不响铃。
+        if (order.kind == OrderKind.REPRINT) {
+            val active = repository.activeOrdersByTable(order.tableNo)
+            val duplicate = ReprintDeduplicator.findDuplicate(
+                incoming = order,
+                activeOrders = active.map { existing ->
+                    ReprintDeduplicator.Candidate(
+                        orderId = existing.id,
+                        receivedAtMillis = existing.receivedAtMillis,
+                        items = existing.allItems
+                    )
+                },
+                nowMillis = order.receivedAtMillis
+            )
+            if (duplicate != null) {
+                RingLog.d(
+                    TAG,
+                    "duplicate reprint dropped table=" + order.tableNo +
+                        " items=" + order.allItems.size +
+                        " compact=" + order.hasCompactReprintAdd +
+                        " existing=" + duplicate.orderId +
+                        " elapsed=" + (order.receivedAtMillis - duplicate.receivedAtMillis) + "ms"
+                )
+                return Outcome(false, 0, 0, order.tableNo)
+            }
+        }
 
         // ── ① 处理取消项（整桌范围匹配） ──
         if (cancelItems.isNotEmpty()) {
