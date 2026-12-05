@@ -105,6 +105,20 @@ object MenuDictionary {
         return null
     }
 
+    /**
+     * 【V5.7】静默精确查词：只认 exactIndex / variantIndex。
+     *
+     * 既不做 L3 包含匹配、也不做模糊匹配、更不打印 MISS ——
+     * 专门给折行合并判断"两行拼起来是不是正好一个完整词条"用，
+     * 避免 "건고추소고기"（包含 소고기 → 牛肉）把 "건고추소고기볶음" 的合并误判掉。
+     */
+    fun exact(raw: String): MenuEntry? {
+        build()
+        val s = norm(raw)
+        if (s.isEmpty()) return null
+        return exactIndex[s] ?: variantIndex[s]
+    }
+
     private fun direct(s: String): MenuEntry? {
         exactIndex[s]?.let { return it }
         variantIndex[s]?.let { return it }

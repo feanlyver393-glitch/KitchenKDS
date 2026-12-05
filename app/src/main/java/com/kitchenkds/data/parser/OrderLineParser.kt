@@ -1,6 +1,7 @@
 package com.kitchenkds.data.parser
 
 import com.kitchenkds.core.log.RingLog
+import com.kitchenkds.domain.dict.MenuDictionary
 
 data class ParsedLine(
     val name: String,
@@ -97,6 +98,7 @@ object OrderLineParser {
     // 必须在"拆解菜品"之前把续行拼回菜名，否则会多出两张不存在的小菜。
     // ─────────────────────────────────────────────────────────────
 
+    private val spaceRun = Regex("\\s+")
     private val hangul = Regex("[가-힣ㄱ-ㅎ]")
     private val hangulOrLetter = Regex("[가-힣ㄱ-ㅎA-Za-z]")
     private val cancelMark = Regex("취\\s*소")
@@ -178,7 +180,47 @@ object OrderLineParser {
 
         // 括号已闭合：只接受 1~4 个纯 ASCII 残片（g) / ml) / )）
         if (anyDigit.containsMatchIn(curName)) return false
+
+        // 【V5.7】无括号的长菜名被 POS 硬拆：
+        //   上一行 "건고추소고기 1 추가" + 下一行 "볶음" → "건고추소고기볶음 1 추가"（干辣椒炒牛肉）
+        // 只有"拼起来正好是词典里的完整词条"才合并，绝不把下一道菜误吞。
+        // 续行自身若还挂着数量（"볶음 1 추가"），尾部会重复，交给上层按独立行处理
+        if (splitTail(current).second.isBlank() &&
+            looksLikeNameFragment(curName) &&
+            isDictionaryContinuation(prevName, curName)
+        ) {
+            return true
+        }
+
         return looksLikeResidual(curName)
+    }
+
+    /**
+     * 【V5.7】续行碎片：<= 6 个字、纯文字、不含数字 / 취소 / 추가。
+     * "볶음"、"탕" 这类被 POS 挤到下一行的菜名尾巴都符合；"부추 1" 这种带数量的独立行不符合。
+     */
+    private fun looksLikeNameFragment(line: String): Boolean {
+        val t = line.trim()
+        if (t.isEmpty() || t.length > 6) return false
+        if (anyDigit.containsMatchIn(t)) return false
+        if (cancelMark.containsMatchIn(t) || appendWord.containsMatchIn(t)) return false
+        return t.all { ch -> ch.isLetter() }
+    }
+
+    /**
+     * 拼起来是否正好构成一个完整词条。
+     * 例：건고추소고기 + 볶음 = 건고추소고기볶음（词典 exact 命中 → 干辣椒炒牛肉）。
+     * 若上一行本身就是另一个"译名不同"的独立词条，说明是两道菜，不合并。
+     */
+    private fun isDictionaryContinuation(prevName: String, curName: String): Boolean {
+        val prevKey = prevName.replace(spaceRun, "")
+        val mergedKey = prevKey + curName.replace(spaceRun, "")
+        if (mergedKey.length <= prevKey.length) return false
+        val mergedEntry = MenuDictionary.exact(mergedKey) ?: return false
+        val prevEntry = MenuDictionary.exact(prevKey)
+        if (prevEntry != null && prevEntry.chinese != mergedEntry.chinese) return false
+        RingLog.d(TAG, "fold by dictionary: " + prevKey + " + " + curName + " -> " + mergedEntry.chinese)
+        return true
     }
 
     /** 规格残片：不含韩文、极短、含数字或以 ) 收尾（50g) / 0g) / g) / )） */

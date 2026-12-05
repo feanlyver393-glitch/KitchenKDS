@@ -32,8 +32,8 @@ android {
         targetSdk = 34
         // V5.1.0 / versionCode 9：在线更新（OTA）首个构建。
         // 每次发版只改这两个值，GitHub Release 的 tag 用 v<versionName> 即可被 AppUpdater 正确识别。
-        versionCode = 14
-        versionName = "5.6.0"
+        versionCode = 15
+        versionName = "5.7.0"
         vectorDrawables { useSupportLibrary = true }
 
         // V5.4 云端诊断与数据同步：默认仓库 / 令牌（留空则走设置页手填）
