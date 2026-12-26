@@ -97,6 +97,10 @@ fun SettingsScreen(
         ) { Chevron() }
 
         KdsDivider()
+        GroupLabel("接单连接方式（串口 / 无线 TCP）")
+        IntakeSection(settings = s, vm = vm)
+
+        KdsDivider()
         GroupLabel("音效与提醒")
 
         SettingRow(

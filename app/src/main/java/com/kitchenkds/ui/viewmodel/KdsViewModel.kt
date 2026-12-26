@@ -1,6 +1,9 @@
 package com.kitchenkds.ui.viewmodel
 
 import android.app.Application
+import android.content.Context
+import android.net.wifi.WifiManager
+import android.os.Build
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
@@ -20,8 +23,15 @@ import com.kitchenkds.data.repository.OrderRepository
 import com.kitchenkds.data.serial.SerialEvent
 import com.kitchenkds.data.serial.UsbSerialHub
 import com.kitchenkds.data.work.ResetScheduler
+import com.kitchenkds.net.IntakeController
+import com.kitchenkds.net.TcpPrintServer
+import com.kitchenkds.net.TcpServerState
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import kotlinx.coroutines.channels.Channel
 import com.kitchenkds.domain.model.AlertSounds
 import com.kitchenkds.domain.model.Order
+import com.kitchenkds.domain.model.OrderIntakeMode
 import com.kitchenkds.domain.model.ThemeMode
 import com.kitchenkds.domain.model.UiSettings
 import com.kitchenkds.domain.usecase.OrderIngestUseCase
@@ -66,6 +76,55 @@ class KdsViewModel(
 
     private val _toast = MutableSharedFlow<String>(extraBufferCapacity = 8)
     val toast: SharedFlow<String> = _toast.asSharedFlow()
+
+    // ───────────────── V5.8 接单：USB / TCP 双通道 + 串行管线 ─────────────────
+
+    private val _tcpState = MutableStateFlow(TcpServerState(port = 9100))
+    val tcpState: StateFlow<TcpServerState> = _tcpState.asStateFlow()
+
+    /**
+     * 单线程管线执行器：USB 串口字节与 TCP 字节全部投到这里，
+     * 由唯一线程串行喂给 OrderPipeline（EUC-KR 解码 + Frame 切帧），严禁并发写帧缓冲区。
+     */
+    private val pipelineExecutor: ExecutorService = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "OrderPipeline").apply { isDaemon = true }
+    }
+
+    /** 帧按到达顺序进入同一个队列串行入库：拆帧出来的子段不会乱序 */
+    private val frameChannel = Channel<RawFrame>(Channel.UNLIMITED)
+
+    private val tcpServer = TcpPrintServer(
+        onBytes = { bytes ->
+            feedPipeline { now -> pipeline.onData(bytes, now) { frame -> persist(frame) } }
+        },
+        onClientEof = {
+            // 短连接 EOF：立即把残行与未满帧切出来
+            feedPipeline { now -> pipeline.onEof(now) { frame -> persist(frame) } }
+        },
+        onStateChanged = { st -> _tcpState.value = st },
+        log = { level, tag, msg ->
+            when (level) {
+                'E' -> RingLog.e(tag, msg)
+                'W' -> RingLog.w(tag, msg)
+                else -> RingLog.d(tag, msg)
+            }
+        }
+    )
+
+    private var wifiLock: WifiManager.WifiLock? = null
+
+    private val intakeController = IntakeController(
+        startUsb = { hub.start() },
+        stopUsb = { hub.stop() },
+        startTcp = { port ->
+            acquireWifiLock()
+            tcpServer.start(port)
+        },
+        stopTcp = {
+            tcpServer.stop()
+            releaseWifiLock()
+        }
+    )
 
     // ───────────────── V5.1 在线更新 ─────────────────
 
@@ -128,16 +187,35 @@ class KdsViewModel(
     private var seqCounter = 0
 
     init {
-        hub.start()
+        // 帧按顺序串行入库（含拆帧后的子段），避免并发入库导致重复拦截失效
+        viewModelScope.launch(Dispatchers.IO) {
+            for (frame in frameChannel) {
+                try {
+                    val seq = seqCounter++
+                    val outcome = ingestUseCase.ingest(frame, seq)
+                    handleOutcome(outcome)
+                } catch (t: Throwable) {
+                    RingLog.e(TAG, "ingest fail: " + t.message)
+                }
+            }
+        }
 
+        // 【V5.8】USB 串口字节也进同一个单线程管线（与 TCP 共享同一把串行队列）
         viewModelScope.launch(Dispatchers.Default) {
             hub.events.collect { event ->
                 val now = System.currentTimeMillis()
                 when (event) {
-                    is SerialEvent.Data -> pipeline.onData(event.bytes, now) { frame -> persist(frame) }
-                    SerialEvent.Idle -> pipeline.onIdle(now) { frame -> persist(frame) }
+                    is SerialEvent.Data -> feedPipeline { pipeline.onData(event.bytes, it) { frame -> persist(frame) } }
+                    SerialEvent.Idle -> feedPipeline { pipeline.onIdle(it) { frame -> persist(frame) } }
                     is SerialEvent.Failure -> RingLog.w(TAG, "serial failure: " + event.message)
                 }
+            }
+        }
+
+        // 按设置启停 USB / TCP 监听（升级后默认 USB_ONLY，不占用 9100）
+        viewModelScope.launch {
+            settingsFlow.collect { s ->
+                intakeController.apply(s.intakeMode, s.tcpPort)
             }
         }
 
@@ -163,20 +241,82 @@ class KdsViewModel(
      */
     private fun persist(frame: RawFrame) {
         if (frame.lines.isEmpty()) return
-        val seq = seqCounter++
-        viewModelScope.launch(Dispatchers.IO) {
-            val outcome = ingestUseCase.ingest(frame, seq)
-            if (outcome.inserted) {
-                val s = settingsFlow.value
-                if (s.soundEnabled) {
-                    playAlert(s)
-                }
-            } else if (outcome.cancelledCount > 0 || outcome.revivedCount > 0) {
-                RingLog.d(
-                    TAG,
-                    "merged: cancelled=" + outcome.cancelledCount + " revived=" + outcome.revivedCount
-                )
+        frameChannel.trySend(frame)
+    }
+
+    private fun handleOutcome(outcome: OrderIngestUseCase.Outcome) {
+        if (outcome.inserted) {
+            val s = settingsFlow.value
+            if (s.soundEnabled) {
+                playAlert(s)
             }
+        } else if (outcome.cancelledCount > 0 || outcome.revivedCount > 0) {
+            RingLog.d(
+                TAG,
+                "merged: cancelled=" + outcome.cancelledCount + " revived=" + outcome.revivedCount
+            )
+        }
+    }
+
+    /** 投递到唯一的管线线程（USB / TCP 共用，顺序执行） */
+    private fun feedPipeline(block: (Long) -> Unit) {
+        try {
+            pipelineExecutor.execute {
+                try {
+                    block(System.currentTimeMillis())
+                } catch (t: Throwable) {
+                    RingLog.e(TAG, "pipeline error: " + t.message)
+                }
+            }
+        } catch (t: Throwable) {
+            RingLog.w(TAG, "pipeline rejected: " + t.message)
+        }
+    }
+
+    // ───────────────── V5.8 接单连接方式 ─────────────────
+
+    /** 设置页「应用/重启监听」：持久化模式与端口，监听器由 settingsFlow 自动重配 */
+    fun applyIntakeConfig(mode: OrderIntakeMode, port: Int) {
+        val safePort = port.coerceIn(UiSettings.TCP_PORT_MIN, UiSettings.TCP_PORT_MAX)
+        viewModelScope.launch(Dispatchers.IO) {
+            preferences.setIntakeMode(mode)
+            preferences.setTcpPort(safePort)
+        }
+        _toast.tryEmit("接单方式：" + mode.label + " · 端口 " + safePort)
+    }
+
+    private fun acquireWifiLock() {
+        if (wifiLock != null) return
+        try {
+            val wm = getApplication<Application>().getSystemService(Context.WIFI_SERVICE) as? WifiManager
+            if (wm == null) {
+                RingLog.w("TcpServer", "WifiManager unavailable, WifiLock skipped")
+                return
+            }
+            @Suppress("DEPRECATION")
+            val lockMode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+            } else {
+                WifiManager.WIFI_MODE_FULL_HIGH_PERF
+            }
+            val lock = wm.createWifiLock(lockMode, "KitchenKDS:tcp-intake")
+            lock.setReferenceCounted(false)
+            lock.acquire()
+            wifiLock = lock
+            RingLog.d("TcpServer", "WifiLock acquired mode=" + lockMode)
+        } catch (t: Throwable) {
+            RingLog.w("TcpServer", "WifiLock acquire fail: " + t.message)
+        }
+    }
+
+    private fun releaseWifiLock() {
+        val lock = wifiLock ?: return
+        wifiLock = null
+        try {
+            if (lock.isHeld) lock.release()
+            RingLog.d("TcpServer", "WifiLock released")
+        } catch (t: Throwable) {
+            RingLog.w("TcpServer", "WifiLock release fail: " + t.message)
         }
     }
 
@@ -649,6 +789,10 @@ class KdsViewModel(
 
     override fun onCleared() {
         super.onCleared()
+        intakeController.stopAll()
+        releaseWifiLock()
+        frameChannel.close()
+        pipelineExecutor.shutdown()
         hub.stop()
         soundPlayer.release()
     }

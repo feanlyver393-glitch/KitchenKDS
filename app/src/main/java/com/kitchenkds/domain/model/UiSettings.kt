@@ -66,7 +66,13 @@ data class UiSettings(
     /** GitHub Token；空串 = 回退 BuildConfig.DEFAULT_LOG_TOKEN */
     val logUploadToken: String = "",
     /** 上次自动上传日期 yyyy-MM-dd（保证"每天只传一次"） */
-    val logUploadLastDate: String = ""
+    val logUploadLastDate: String = "",
+
+    // ── V5.8 接单连接方式（USB / TCP） ──
+    /** 接单模式：升级后默认仅 USB 串口，行为与旧版一致 */
+    val intakeMode: OrderIntakeMode = OrderIntakeMode.USB_ONLY,
+    /** 无线 TCP 监听端口（1024..65535） */
+    val tcpPort: Int = 9100
 ) {
     /** 卡片宽度可选档位（180 ~ 900，步进 20dp） */
     val cardWidthSteps: List<Float>
@@ -112,6 +118,10 @@ data class UiSettings(
         const val SOUND_TIMES_MAX = 5
         const val SOUND_INTERVAL_MIN = 0
         const val SOUND_INTERVAL_MAX = 10
+
+        const val TCP_PORT_MIN = 1024
+        const val TCP_PORT_MAX = 65535
+        const val TCP_PORT_DEFAULT = 9100
     }
 
     fun sanitized(): UiSettings = copy(
@@ -129,6 +139,7 @@ data class UiSettings(
         autoResetMinute = autoResetMinute.coerceIn(0, 59),
         logUploadRepo = logUploadRepo.trim(),
         logUploadToken = logUploadToken.trim(),
-        logUploadLastDate = logUploadLastDate.trim()
+        logUploadLastDate = logUploadLastDate.trim(),
+        tcpPort = tcpPort.coerceIn(TCP_PORT_MIN, TCP_PORT_MAX)
     )
 }

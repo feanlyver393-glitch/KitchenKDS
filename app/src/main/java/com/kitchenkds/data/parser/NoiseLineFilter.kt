@@ -29,7 +29,11 @@ object NoiseLineFilter {
      * V4.3 单据标题词：把整行里的空格与 [ ] ( ) 全部抹掉后再判定，
      * 因此 "주 문 서]"、"[ 주 방 주 문 서 ]"、"영 수 증" 这类对齐排版一律命中。
      */
-    private val TITLE_TOKENS = listOf("주방주문서", "주문서", "영수증")
+    private val TITLE_TOKENS = listOf(
+        "주방주문서", "주문서", "영수증",
+        // 【V5.8】Easy POS 小票抬头/表头： "주문  구분"、"[주 문 서]"、"문 서]"（截断残头）
+        "주문구분", "문서"
+    )
 
     private val noisePatterns = listOf(
         Regex("^\\s*$"),

@@ -1,6 +1,7 @@
 package com.kitchenkds.domain.usecase
 
 import com.kitchenkds.core.log.RingLog
+import com.kitchenkds.data.parser.GarbledFrameFilter
 import com.kitchenkds.data.parser.RawFrame
 import com.kitchenkds.data.repository.OrderRepository
 import com.kitchenkds.domain.model.Order
@@ -45,6 +46,12 @@ class OrderIngestUseCase(
 
     suspend fun ingest(frame: RawFrame, seq: Int): Outcome {
         val order = assembleOrderUseCase.invoke(frame, seq) ?: return Outcome(false)
+
+        // ── 【V5.8】纯乱码 UNKNOWN 帧拦截：不建 "?号" 卡片、不响铃 ──
+        if (GarbledFrameFilter.shouldDrop(frame.kind, order.tableNo, order.allItems, frame.text())) {
+            RingLog.w(TAG, "garbled unknown frame dropped")
+            return Outcome(false)
+        }
 
         // ── 移桌帧：不进普通单据流程 ──
         if (order.kind == OrderKind.TABLE_MOVE) return handleTableMove(order, seq)

@@ -12,6 +12,7 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.kitchenkds.core.log.RingLog
 import com.kitchenkds.domain.model.AlertSounds
+import com.kitchenkds.domain.model.OrderIntakeMode
 import com.kitchenkds.domain.model.ThemeMode
 import com.kitchenkds.domain.model.UiSettings
 import java.io.IOException
@@ -60,6 +61,10 @@ class AppPreferences(private val context: Context) {
         val KEY_LOG_UPLOAD_TOKEN = stringPreferencesKey("log_upload_token")
         val KEY_LOG_UPLOAD_LAST_DATE = stringPreferencesKey("log_upload_last_date")
 
+        // V5.8 接单连接方式
+        val KEY_INTAKE_MODE = stringPreferencesKey("intake_mode")
+        val KEY_TCP_PORT = intPreferencesKey("tcp_port")
+
         val KEY_AUTO_RESET_ENABLED = booleanPreferencesKey("auto_reset_enabled")
         val KEY_AUTO_RESET_HOUR = intPreferencesKey("auto_reset_hour")
         val KEY_AUTO_RESET_MINUTE = intPreferencesKey("auto_reset_minute")
@@ -91,6 +96,9 @@ class AppPreferences(private val context: Context) {
                 logUploadRepo = p[KEY_LOG_UPLOAD_REPO] ?: "",
                 logUploadToken = p[KEY_LOG_UPLOAD_TOKEN] ?: "",
                 logUploadLastDate = p[KEY_LOG_UPLOAD_LAST_DATE] ?: "",
+                intakeMode = OrderIntakeMode.fromName(p[KEY_INTAKE_MODE]),
+                tcpPort = (p[KEY_TCP_PORT] ?: UiSettings.TCP_PORT_DEFAULT)
+                    .coerceIn(UiSettings.TCP_PORT_MIN, UiSettings.TCP_PORT_MAX),
                 autoResetEnabled = p[KEY_AUTO_RESET_ENABLED] ?: false,
                 autoResetHour = p[KEY_AUTO_RESET_HOUR] ?: 4,
                 autoResetMinute = p[KEY_AUTO_RESET_MINUTE] ?: 0
@@ -164,6 +172,16 @@ class AppPreferences(private val context: Context) {
     suspend fun setSoundInterval(seconds: Int) = edit {
         it[KEY_SOUND_INTERVAL] =
             seconds.coerceIn(UiSettings.SOUND_INTERVAL_MIN, UiSettings.SOUND_INTERVAL_MAX)
+    }
+
+    // ── V5.8 接单连接方式 ──
+
+    suspend fun setIntakeMode(mode: OrderIntakeMode) = edit {
+        it[KEY_INTAKE_MODE] = mode.name
+    }
+
+    suspend fun setTcpPort(port: Int) = edit {
+        it[KEY_TCP_PORT] = port.coerceIn(UiSettings.TCP_PORT_MIN, UiSettings.TCP_PORT_MAX)
     }
 
     // ── V5.4 云端诊断与数据同步 ──

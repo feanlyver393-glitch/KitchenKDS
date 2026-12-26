@@ -66,6 +66,21 @@ class OrderPipeline {
         splitter.maybeFlushIdle(nowMillis)?.let(out)
     }
 
+    /**
+     * 【V5.8】TCP 客户端断开（EOF）：把行缓冲残行与帧缓冲里未满的帧立即切出，
+     * 不等 600ms/2500ms 空闲超时，避免短连接最后一单卡住。
+     */
+    fun onEof(nowMillis: Long, out: (RawFrame) -> Unit) {
+        if (lineBuffer.isNotEmpty()) {
+            val residual = lineBuffer.toString().trim()
+            lineBuffer.setLength(0)
+            if (residual.isNotEmpty()) {
+                for (frame in splitter.feedLines(listOf(residual), nowMillis)) out(frame)
+            }
+        }
+        splitter.flushNow(nowMillis)?.let(out)
+    }
+
     private fun drainCompleteLines(): List<String> {
         val result = ArrayList<String>(8)
         var start = 0

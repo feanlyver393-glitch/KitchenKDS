@@ -7,6 +7,9 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
+import android.os.SystemClock
+import com.kitchenkds.data.parser.GarbledFrameFilter
+import java.nio.charset.Charset
 import androidx.core.content.ContextCompat
 import com.hoho.android.usbserial.driver.UsbSerialDriver
 import com.hoho.android.usbserial.driver.UsbSerialPort
@@ -42,6 +45,15 @@ class UsbSerialHub(private val appContext: Context) {
     companion object {
         private const val TAG = "UsbSerial"
         const val ACTION_USB_PERMISSION = "com.kitchenkds.USB_PERMISSION"
+
+        /** 【V5.8】FTDI 打开后前 200ms 丢弃无效毛刺（重连瞬间芯片残留） */
+        private const val EARLY_GARBAGE_WINDOW_MS = 200L
+    }
+
+    private val decodeCharset: Charset = try {
+        Charset.forName("x-windows-949")
+    } catch (t: Throwable) {
+        try { Charset.forName("EUC-KR") } catch (t2: Throwable) { Charsets.UTF_8 }
     }
 
     private val usbManager =
@@ -229,11 +241,19 @@ class UsbSerialHub(private val appContext: Context) {
                 RingLog.w(TAG, "dtr/rts: " + t.message)
             }
 
+            // 【V5.8】重连后清掉芯片里的残留脏缓存（12-25 17:51 的 "~|<|@..." 就是它）
+            try {
+                newPort.purgeHwBuffers(true, true)
+                RingLog.d(TAG, "purgeHwBuffers(true, true) ok (" + newPort.javaClass.simpleName + ")")
+            } catch (t: Throwable) {
+                RingLog.w(TAG, "purgeHwBuffers fail: " + t.message)
+            }
+
             opened = newPort
             port = newPort
             _state.value = SerialState.Connected(name, SerialConfig.BAUD_RATE)
             RingLog.d(TAG, "opened " + name + " @ " + SerialConfig.BAUD_RATE)
-            startReadLoop(newPort)
+            startReadLoop(newPort, SystemClock.elapsedRealtime())
         } catch (t: Throwable) {
             RingLog.e(TAG, "open fail: " + t.message)
             try {
@@ -255,7 +275,7 @@ class UsbSerialHub(private val appContext: Context) {
 
     // ─────────────────────────── 读循环 ───────────────────────────
 
-    private fun startReadLoop(target: UsbSerialPort) {
+    private fun startReadLoop(target: UsbSerialPort, openedAt: Long) {
         readJob?.cancel()
         readJob = scope.launch {
             val buffer = ByteArray(SerialConfig.BUFFER_SIZE)
@@ -267,6 +287,11 @@ class UsbSerialHub(private val appContext: Context) {
                     val n = p.read(buffer, SerialConfig.READ_TIMEOUT_MS)
                     if (n > 0) {
                         val copy = buffer.copyOf(n)
+                        val age = SystemClock.elapsedRealtime() - openedAt
+                        if (age < EARLY_GARBAGE_WINDOW_MS && looksLikeGarbage(copy)) {
+                            RingLog.w(TAG, "discard early garbage after open age=" + age + "ms n=" + n)
+                            continue
+                        }
                         _events.tryEmit(SerialEvent.Data(copy))
                     } else {
                         _events.tryEmit(SerialEvent.Idle)
@@ -280,6 +305,19 @@ class UsbSerialHub(private val appContext: Context) {
             }
             RingLog.d(TAG, "read loop exit")
         }
+    }
+
+    /** 【V5.8】刚打开串口头 200ms 收到的毛刺：含私有区/替换符，或几乎没有可打印内容 */
+    private fun looksLikeGarbage(bytes: ByteArray): Boolean {
+        val text = try {
+            String(bytes, decodeCharset)
+        } catch (t: Throwable) {
+            return false
+        }
+        if (text.isEmpty()) return false
+        if (GarbledFrameFilter.hasAnomalousChars(text)) return true
+        val meaningful = text.count { it.isLetterOrDigit() || it.isWhitespace() || it in "[]().,-/*+:#\n" }
+        return meaningful * 10 < text.length * 6
     }
 
     @Synchronized

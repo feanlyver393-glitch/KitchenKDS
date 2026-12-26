@@ -16,6 +16,13 @@ data class RawFrame(
  *   ① 标记切分：遇到 [주문서] / [재주문서] 收掉上一帧，开启新帧
  *   ② 空闲封包：串口静默超过 IDLE_FLUSH_MS 且当前帧有内容 → 强制封包
  *      （单张单子尾部没有下一张时只能靠②）
+ *
+ * V5.8 新增（防粘包 / 防脏表头）：
+ *   ③ 分隔表头 "주문 구분" / "주문구분" 一律作为切片边界，自身不进缓冲；
+ *   ④ 帧中段再次出现 "[] 桌号" 行 → 粘包，在桌号行前切成独立小票；
+ *   ⑤ 拆出的子段若全部是 "N 추가" 且与同桌上一段菜品完全相同 → 标成 REPRINT，
+ *      交给 Ingest 的幂等去重护栏处理（不叠加份数）；
+ *   ⑥ flushNow()：TCP 客户端 EOF 时立即切出未满帧。
  */
 class FrameSplitter {
 
@@ -31,11 +38,27 @@ class FrameSplitter {
 
         /** 移桌帧里紧随其后的两行： "-3" / "- 7" */
         private val signedTableLine = Regex("^\\s*-\\s*(\\d{1,3})\\s*$")
+
+        /** 【V5.8】分隔表头（去空格后的紧凑形式） */
+        private const val SEPARATOR_COMPACT = "주문구분"
+
+        /** 【V5.8】[] 桌号 行： "[] 8" / "[13]" / "[]: 13" */
+        private val deskLineRegex =
+            Regex("^\\s*(?:\\[\\s*[A-Za-z]?\\d{1,3}\\s*\\]|\\[\\s*\\]\\s*[:：\\-]?\\s*[A-Za-z]?\\d{1,3})\\s*$")
+
+        /** 行尾追加标记（带空格 "1 추가" 与紧凑 "1추가" 都算） */
+        private val appendTail = Regex("추\\s*가\\s*$")
+        private val spaceRun = Regex("\\s+")
     }
 
     private val buffer = ArrayList<String>()
     private var kind = OrderKind.UNKNOWN
     private var lastActivity = System.currentTimeMillis()
+
+    // 【V5.8】上一段小票的菜品签名（用于识别粘包里重复的追加小票）
+    private var lastTable: String? = null
+    private var lastSignature: List<String> = emptyList()
+    private var lastAllAppend: Boolean = false
 
     val pendingLines: Int get() = buffer.size
     val currentKind: OrderKind get() = kind
@@ -44,6 +67,9 @@ class FrameSplitter {
         buffer.clear()
         kind = OrderKind.UNKNOWN
         lastActivity = System.currentTimeMillis()
+        lastTable = null
+        lastSignature = emptyList()
+        lastAllAppend = false
     }
 
     fun touch() {
@@ -57,12 +83,15 @@ class FrameSplitter {
         for (line in lines) {
             lastActivity = nowMillis
 
+            // ⓪ 【V5.8】"주문 구분" / "주문구분"：粘包分隔表头，切开上一段并丢弃本行
+            if (isSeparatorLine(line)) {
+                emit(frames)
+                continue
+            }
+
             // ① 移桌帧头：优先于普通噪声过滤，否则整帧会被当成"未知小票"
             if (tableMoveHeader.containsMatchIn(line)) {
-                if (buffer.isNotEmpty()) {
-                    frames.add(snapshot(kind, System.currentTimeMillis()))
-                    buffer.clear()
-                }
+                emit(frames)
                 kind = OrderKind.TABLE_MOVE
                 buffer.add(line.trim())
                 continue
@@ -78,13 +107,16 @@ class FrameSplitter {
             }
 
             if (markerRegex.containsMatchIn(line)) {
-                if (buffer.isNotEmpty()) {
-                    frames.add(snapshot(kind, System.currentTimeMillis()))
-                    buffer.clear()
-                }
+                emit(frames)
                 kind = detectKind(line)
                 continue
             }
+
+            // ③ 【V5.8】帧中段再次出现 [] 桌号 行 → 粘包，切成独立小票
+            if (isDeskTableLine(line) && buffer.isNotEmpty()) {
+                emit(frames)
+            }
+
             if (NoiseLineFilter.isNoise(line)) continue
             if (buffer.size >= MAX_LINES_PER_FRAME) continue
             buffer.add(line)
@@ -96,21 +128,92 @@ class FrameSplitter {
     fun maybeFlushIdle(nowMillis: Long): RawFrame? {
         if (buffer.isEmpty()) return null
         if (nowMillis - lastActivity < IDLE_FLUSH_MS) return null
-        val frame = snapshot(kind, lastActivity)
-        buffer.clear()
-        kind = OrderKind.UNKNOWN
-        return frame
+        val frames = ArrayList<RawFrame>(1)
+        emit(frames, lastActivity)
+        return frames.firstOrNull()
     }
 
     /**
-     * 【V4.3】封包出口：把这一帧的原始行逐行打进 RingLog。
-     *
-     * 现场排查折行 / 取消单 / 乱码时，唯一可靠的事实来源就是"POS 到底发了哪几行"。
-     * 因此每一行都单独记一条（带序号），导出运行日志时能原样还原整张单据的分行结构。
+     * 【V5.8】立即切出当前未满帧（TCP 客户端 EOF 时调用），不等空闲超时。
      */
-    private fun snapshot(frameKind: OrderKind, atMillis: Long): RawFrame {
-        val copy = ArrayList(buffer)
-        RingLog.d(TAG, "frame flush kind=" + frameKind + " lines=" + copy.size)
+    fun flushNow(nowMillis: Long): RawFrame? {
+        if (buffer.isEmpty()) return null
+        val frames = ArrayList<RawFrame>(1)
+        emit(frames, nowMillis)
+        return frames.firstOrNull()
+    }
+
+    private fun isSeparatorLine(line: String): Boolean {
+        val compact = spaceRun.replace(line, "").replace(Regex("[\\[\\]()]"), "")
+        return compact.contains(SEPARATOR_COMPACT)
+    }
+
+    private fun isDeskTableLine(line: String): Boolean {
+        val t = line.trim()
+        if (t.isEmpty()) return false
+        return deskLineRegex.matches(t) || TableNoExtractor.looksLikeTableLine(t)
+    }
+
+    /**
+     * 【V5.8】把当前缓冲切成一段小票并返回帧：
+     *   - 若本段全是 "N 추가" 且与同桌上一段签名一致 → 标成 REPRINT（交给 Ingest 去重）。
+     */
+    private fun emit(frames: MutableList<RawFrame>, atMillis: Long = System.currentTimeMillis()) {
+        if (buffer.isEmpty()) return
+        val lines = ArrayList(buffer)
+        buffer.clear()
+        val frameKind = kind
+        kind = OrderKind.UNKNOWN
+
+        val table = TableNoExtractor.extract(lines)
+        val items = itemLinesOf(lines)
+        val allAppend = items.isNotEmpty() && items.all { appendTail.containsMatchIn(it.trim()) }
+        val signature = signatureOf(items)
+
+        var finalKind = frameKind
+        if (frameKind != OrderKind.TABLE_MOVE &&
+            allAppend && signature.isNotEmpty() &&
+            lastAllAppend && signature == lastSignature && table == lastTable
+        ) {
+            finalKind = OrderKind.REPRINT
+            RingLog.d(TAG, "duplicate segment -> REPRINT table=" + table + " items=" + signature.size)
+        }
+        lastTable = table
+        lastSignature = signature
+        lastAllAppend = allAppend
+
+        frames.add(snapshot(finalKind, atMillis, lines))
+    }
+
+    private fun itemLinesOf(lines: List<String>): List<String> {
+        val out = ArrayList<String>(lines.size)
+        for (raw in lines) {
+            val t = raw.trim()
+            if (t.isEmpty()) continue
+            if (tableMoveHeader.containsMatchIn(t)) continue
+            if (signedTableLine.matches(t)) continue
+            if (isDeskTableLine(t)) continue
+            if (NoiseLineFilter.isNoise(t)) continue
+            out.add(t)
+        }
+        return out
+    }
+
+    private fun signatureOf(items: List<String>): List<String> =
+        items.mapNotNull { line ->
+            OrderLineParser.parse(line)?.let { p ->
+                spaceRun.replace(p.name, "").uppercase() + "#" + p.quantity
+            }
+        }.sorted()
+
+    /**
+     * 【V4.3】封包出口：把这一帧的原始行逐行打进 RingLog。
+     * 【V5.8】帧头日志追加 empty= 标记，方便确认"切出了但没内容"的空帧。
+     */
+    private fun snapshot(frameKind: OrderKind, atMillis: Long, copy: List<String>): RawFrame {
+        val compact = spaceRun.replace(copy.joinToString(""), "")
+        val isEmpty = compact.isEmpty() || compact == "주문구분" || compact == "문서]" || compact == "문서"
+        RingLog.d(TAG, "frame flush kind=" + frameKind + " lines=" + copy.size + (if (isEmpty) " empty=true" else ""))
         copy.forEachIndexed { index, raw ->
             RingLog.d(TAG, "  #" + (index + 1) + " | " + raw)
         }
