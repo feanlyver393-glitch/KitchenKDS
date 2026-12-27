@@ -52,7 +52,8 @@ class ReprintDeduplicatorTest {
     private fun candidate(order: Order) = ReprintDeduplicator.Candidate(
         orderId = order.id,
         receivedAtMillis = order.receivedAtMillis,
-        items = order.allItems
+        items = order.allItems,
+        kind = order.kind
     )
 
     /** ① 乱序重打：菜品顺序不同、紧凑 1추가、79 秒后重发 → 必须拦下 */
@@ -112,11 +113,17 @@ class ReprintDeduplicatorTest {
             ReprintDeduplicator.findDuplicate(normalLate, listOf(candidate(original)), normalLate.receivedAtMillis)
         )
 
-        // 边界内（普通 90 秒整）仍应拦下
+        // 【V5.8.2】带空格 "N 추가"（compact=false）已取消 90 秒丢弃窗口：90 秒整也放行，只记观测日志 spaced_add
         val normalEdge = order(items, at = t0 + 90_000L, compact = false)
-        assertNotNull(
-            "90 秒整仍在窗口内",
+        assertNull(
+            "V5.8.2：带空格加单在 90 秒内不再丢弃（仅观测）",
             ReprintDeduplicator.findDuplicate(normalEdge, listOf(candidate(original)), normalEdge.receivedAtMillis)
+        )
+        val edgeDecision = ReprintDeduplicator.decide(normalEdge, listOf(candidate(original)), normalEdge.receivedAtMillis)
+        assertTrue(
+            "90 秒内带空格加单应命中观测日志 spaced_add",
+            edgeDecision is ReprintDeduplicator.Decision.AllowObserved &&
+                edgeDecision.reason == ReprintDeduplicator.REASON_SPACED_ADD
         )
     }
 
@@ -141,7 +148,7 @@ class ReprintDeduplicatorTest {
         assertNull("含退菜行的混合单不能被当成重复单丢弃", hit)
     }
 
-    /** 附加：普通重打（带空格）90 秒内同样拦下；部分重合必须放行 */
+    /** 附加：V5.8.2 起带空格的普通加单（compact=false）不再丢弃；部分重合仍必须放行 */
     @Test
     fun normalSpacingDuplicateIsDroppedButPartialOverlapIsNot() {
         val original = order(
@@ -152,9 +159,15 @@ class ReprintDeduplicatorTest {
             listOf(item("콜라", 1, ItemCategory.BEVERAGE), item("참이슬", 1, ItemCategory.BEVERAGE)),
             at = t0 + 60_000L
         )
-        assertNotNull(
-            "普通重打 60 秒内完全一致应拦下",
+        assertNull(
+            "V5.8.2：带空格的加单即使 60 秒内完全一致也必须放行（只记观测日志 spaced_add）",
             ReprintDeduplicator.findDuplicate(full, listOf(candidate(original)), full.receivedAtMillis)
+        )
+        val fullDecision = ReprintDeduplicator.decide(full, listOf(candidate(original)), full.receivedAtMillis)
+        assertTrue(
+            "带空格加单命中活跃 REPRINT 时应输出 spaced_add 观测日志",
+            fullDecision is ReprintDeduplicator.Decision.AllowObserved &&
+                fullDecision.reason == ReprintDeduplicator.REASON_SPACED_ADD
         )
 
         val partial = order(listOf(item("참이슬", 1, ItemCategory.BEVERAGE)), at = t0 + 60_000L)

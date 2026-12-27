@@ -29,7 +29,14 @@ data class Order(
      * 【V5.6】本单是否出现过"数字紧贴 추가"（POS 重打特征：1추가，正常加单是 1 추가）。
      * 只在入库去重时使用，不入库、不影响 UI。
      */
-    val hasCompactReprintAdd: Boolean = false
+    val hasCompactReprintAdd: Boolean = false,
+
+    /**
+     * 【V5.8.2】本单是否为"同帧粘包被拆出的重复追加子段"（FrameSplitter 仅在单次 flush 实际拆出
+     * >= 2 个子帧时标记；普通独立接收的 TCP / USB 单帧恒为 false）。
+     * 只在入库去重时使用，不入库、不影响 UI。
+     */
+    val fromGluedSplit: Boolean = false
 ) {
     /** 只读合并视图，供统计使用 */
     val allItems: List<OrderItem> get() = foodItems + beverageItems

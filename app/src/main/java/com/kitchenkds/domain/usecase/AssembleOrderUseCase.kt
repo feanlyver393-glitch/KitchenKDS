@@ -76,7 +76,11 @@ class AssembleOrderUseCase {
             receivedAtMillis = frame.receivedAtMillis,
             seq = seq,
             items = merged
-        ).copy(hasCompactReprintAdd = collected.hasCompactAdd)
+        ).copy(
+            hasCompactReprintAdd = collected.hasCompactAdd,
+            // 【V5.8.2】把 FrameSplitter 的"同帧粘包拆出"标记透传给入库去重闸门
+            fromGluedSplit = frame.fromGluedSplit
+        )
     }
 
     // ───────────────── 移桌帧 ─────────────────

@@ -6,7 +6,13 @@ import com.kitchenkds.domain.model.OrderKind
 data class RawFrame(
     val kind: OrderKind,
     val lines: List<String>,
-    val receivedAtMillis: Long
+    val receivedAtMillis: Long,
+    /**
+     * 【V5.8.2】是否为"同帧粘包被拆出的重复追加子段"：
+     * 仅当单次 flush 实际拆出 >= 2 个子帧时，后续被标成重复追加（REPRINT）的子段才为 true；
+     * 普通独立接收的 TCP / USB 单帧恒为 false。
+     */
+    val fromGluedSplit: Boolean = false
 ) {
     fun text(): String = lines.joinToString("\n")
 }
@@ -60,6 +66,9 @@ class FrameSplitter {
     private var lastSignature: List<String> = emptyList()
     private var lastAllAppend: Boolean = false
 
+    // 【V5.8.2】上一次 flush 把粘包拆成多个子帧后，缓冲里残留的"尾巴"也属于同一次粘包拆分
+    private var pendingGluedTail: Boolean = false
+
     val pendingLines: Int get() = buffer.size
     val currentKind: OrderKind get() = kind
 
@@ -70,6 +79,7 @@ class FrameSplitter {
         lastTable = null
         lastSignature = emptyList()
         lastAllAppend = false
+        pendingGluedTail = false
     }
 
     fun touch() {
@@ -80,18 +90,20 @@ class FrameSplitter {
     fun feedLines(lines: List<String>, nowMillis: Long): List<RawFrame> {
         if (lines.isEmpty()) return emptyList()
         val frames = ArrayList<RawFrame>(2)
+        // 与 frames 一一对应：该子帧是否为"重复追加段"（供粘包拆分后打 fromGluedSplit 标记）
+        val dupFlags = ArrayList<Boolean>(2)
         for (line in lines) {
             lastActivity = nowMillis
 
             // ⓪ 【V5.8】"주문 구분" / "주문구분"：粘包分隔表头，切开上一段并丢弃本行
             if (isSeparatorLine(line)) {
-                emit(frames)
+                emit(frames, dupFlags)
                 continue
             }
 
             // ① 移桌帧头：优先于普通噪声过滤，否则整帧会被当成"未知小票"
             if (tableMoveHeader.containsMatchIn(line)) {
-                emit(frames)
+                emit(frames, dupFlags)
                 kind = OrderKind.TABLE_MOVE
                 buffer.add(line.trim())
                 continue
@@ -107,19 +119,30 @@ class FrameSplitter {
             }
 
             if (markerRegex.containsMatchIn(line)) {
-                emit(frames)
+                emit(frames, dupFlags)
                 kind = detectKind(line)
                 continue
             }
 
             // ③ 【V5.8】帧中段再次出现 [] 桌号 行 → 粘包，切成独立小票
             if (isDeskTableLine(line) && buffer.isNotEmpty()) {
-                emit(frames)
+                emit(frames, dupFlags)
             }
 
             if (NoiseLineFilter.isNoise(line)) continue
             if (buffer.size >= MAX_LINES_PER_FRAME) continue
             buffer.add(line)
+        }
+
+        // 【V5.8.2】仅当本次 flush 实际拆出 >= 2 个子帧时，后续"重复追加段"才标记为同帧粘包拆出；
+        // 普通独立接收的单帧保持 fromGluedSplit = false。缓冲里残留的尾巴同属这次粘包拆分。
+        if (frames.size >= 2) {
+            for (i in 1 until frames.size) {
+                if (dupFlags.getOrElse(i) { false }) {
+                    frames[i] = frames[i].copy(fromGluedSplit = true)
+                }
+            }
+            if (buffer.isNotEmpty()) pendingGluedTail = true
         }
         return frames
     }
@@ -129,7 +152,7 @@ class FrameSplitter {
         if (buffer.isEmpty()) return null
         if (nowMillis - lastActivity < IDLE_FLUSH_MS) return null
         val frames = ArrayList<RawFrame>(1)
-        emit(frames, lastActivity)
+        emit(frames, atMillis = lastActivity)
         return frames.firstOrNull()
     }
 
@@ -139,7 +162,7 @@ class FrameSplitter {
     fun flushNow(nowMillis: Long): RawFrame? {
         if (buffer.isEmpty()) return null
         val frames = ArrayList<RawFrame>(1)
-        emit(frames, nowMillis)
+        emit(frames, atMillis = nowMillis)
         return frames.firstOrNull()
     }
 
@@ -157,13 +180,22 @@ class FrameSplitter {
     /**
      * 【V5.8】把当前缓冲切成一段小票并返回帧：
      *   - 若本段全是 "N 추가" 且与同桌上一段签名一致 → 标成 REPRINT（交给 Ingest 去重）。
+     * 【V5.8.2】dupFlags 与 frames 一一对应记录"是否为重复追加段"；
+     *   gluedTail 仅对上一次 flush 留下的粘包尾巴生效（单帧 emit 恒为 false）。
      */
-    private fun emit(frames: MutableList<RawFrame>, atMillis: Long = System.currentTimeMillis()) {
+    private fun emit(
+        frames: MutableList<RawFrame>,
+        dupFlags: MutableList<Boolean>? = null,
+        atMillis: Long = System.currentTimeMillis()
+    ) {
         if (buffer.isEmpty()) return
         val lines = ArrayList(buffer)
         buffer.clear()
         val frameKind = kind
         kind = OrderKind.UNKNOWN
+        // 只有上一次 flush 拆出多个子帧后留下的"尾巴"才继承粘包标记
+        val gluedTail = pendingGluedTail
+        pendingGluedTail = false
 
         val table = TableNoExtractor.extract(lines)
         val items = itemLinesOf(lines)
@@ -171,18 +203,21 @@ class FrameSplitter {
         val signature = signatureOf(items)
 
         var finalKind = frameKind
+        var duplicateSegment = false
         if (frameKind != OrderKind.TABLE_MOVE &&
             allAppend && signature.isNotEmpty() &&
             lastAllAppend && signature == lastSignature && table == lastTable
         ) {
             finalKind = OrderKind.REPRINT
+            duplicateSegment = true
             RingLog.d(TAG, "duplicate segment -> REPRINT table=" + table + " items=" + signature.size)
         }
         lastTable = table
         lastSignature = signature
         lastAllAppend = allAppend
 
-        frames.add(snapshot(finalKind, atMillis, lines))
+        frames.add(snapshot(finalKind, atMillis, lines, fromGluedSplit = duplicateSegment && gluedTail))
+        dupFlags?.add(duplicateSegment)
     }
 
     private fun itemLinesOf(lines: List<String>): List<String> {
@@ -210,14 +245,24 @@ class FrameSplitter {
      * 【V4.3】封包出口：把这一帧的原始行逐行打进 RingLog。
      * 【V5.8】帧头日志追加 empty= 标记，方便确认"切出了但没内容"的空帧。
      */
-    private fun snapshot(frameKind: OrderKind, atMillis: Long, copy: List<String>): RawFrame {
+    private fun snapshot(
+        frameKind: OrderKind,
+        atMillis: Long,
+        copy: List<String>,
+        fromGluedSplit: Boolean = false
+    ): RawFrame {
         val compact = spaceRun.replace(copy.joinToString(""), "")
         val isEmpty = compact.isEmpty() || compact == "주문구분" || compact == "문서]" || compact == "문서"
-        RingLog.d(TAG, "frame flush kind=" + frameKind + " lines=" + copy.size + (if (isEmpty) " empty=true" else ""))
+        RingLog.d(
+            TAG,
+            "frame flush kind=" + frameKind + " lines=" + copy.size +
+                (if (fromGluedSplit) " gluedSplit=true" else "") +
+                (if (isEmpty) " empty=true" else "")
+        )
         copy.forEachIndexed { index, raw ->
             RingLog.d(TAG, "  #" + (index + 1) + " | " + raw)
         }
-        return RawFrame(frameKind, copy, atMillis)
+        return RawFrame(frameKind, copy, atMillis, fromGluedSplit)
     }
 
     private fun detectKind(line: String): OrderKind {

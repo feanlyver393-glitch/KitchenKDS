@@ -64,33 +64,53 @@ class OrderIngestUseCase(
         var cancelled = 0
         var revived = 0
 
-        // ── ⓪ 【V5.6】重打幂等去重 ──
-        // 收银员点"厨房重打 / 重新保存桌台"时，POS 会再发一张内容相同的 REPRINT：
-        // 菜品顺序被按商品库重排、数量与 추가 之间的空格消失（1추가）。
-        // 命中「同桌活跃单 + 窗口内 + 签名一致」→ 静默丢弃：不 save、不改数量、不响铃。
-        if (order.kind == OrderKind.REPRINT) {
+        // ── ⓪ 【V5.6 / V5.8.2】重打幂等去重（收紧版）──
+        // 前提：本单是 REPRINT 且不含任何退菜行；仍按排序后的整单签名比对同桌未取消活跃单。
+        // V5.8.1 现场误删：NEW 首单后的正常带空格加单（REPRINT ... 1 추가, compact=false）被 90 秒窗口丢弃。
+        // V5.8.2 仅两类高置信度场景静默丢弃（不 save、不改数量、不响铃）：
+        //   场景 A：POS 无空格紧凑重打（1추가）+ 命中活跃 REPRINT（非 NEW）+ 5 分钟内；
+        //   场景 B：同帧粘包拆出的重复追加子段（fromGluedSplit=true）+ 5 秒内。
+        // 命中 NEW 首单（existing_is_new）或带空格加单命中活跃 REPRINT 90 秒内（spaced_add）→ 放行并只记观测日志。
+        if (order.kind == OrderKind.REPRINT && cancelItems.isEmpty()) {
             val active = repository.activeOrdersByTable(order.tableNo)
-            val duplicate = ReprintDeduplicator.findDuplicate(
+            val decision = ReprintDeduplicator.decide(
                 incoming = order,
                 activeOrders = active.map { existing ->
                     ReprintDeduplicator.Candidate(
                         orderId = existing.id,
                         receivedAtMillis = existing.receivedAtMillis,
-                        items = existing.allItems
+                        items = existing.allItems,
+                        kind = existing.kind
                     )
                 },
                 nowMillis = order.receivedAtMillis
             )
-            if (duplicate != null) {
-                RingLog.d(
-                    TAG,
-                    "duplicate reprint dropped table=" + order.tableNo +
-                        " items=" + order.allItems.size +
-                        " compact=" + order.hasCompactReprintAdd +
-                        " existing=" + duplicate.orderId +
-                        " elapsed=" + (order.receivedAtMillis - duplicate.receivedAtMillis) + "ms"
-                )
-                return Outcome(false, 0, 0, order.tableNo)
+            when (decision) {
+                is ReprintDeduplicator.Decision.Drop -> {
+                    RingLog.d(
+                        TAG,
+                        "duplicate reprint dropped table=" + order.tableNo +
+                            " items=" + order.allItems.size +
+                            " compact=" + order.hasCompactReprintAdd +
+                            " gluedSplit=" + order.fromGluedSplit +
+                            " existing=" + decision.existingId +
+                            " elapsed=" + decision.elapsedMs + "ms" +
+                            " reason=" + decision.reason
+                    )
+                    return Outcome(false, 0, 0, order.tableNo)
+                }
+                is ReprintDeduplicator.Decision.AllowObserved -> {
+                    RingLog.d(
+                        TAG,
+                        "reprint-like allowed table=" + order.tableNo +
+                            " items=" + order.allItems.size +
+                            " compact=" + order.hasCompactReprintAdd +
+                            " existing=" + decision.existingId +
+                            " elapsed=" + decision.elapsedMs + "ms" +
+                            " reason=" + decision.reason
+                    )
+                }
+                ReprintDeduplicator.Decision.Allow -> Unit
             }
         }
 
