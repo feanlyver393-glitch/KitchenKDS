@@ -16,6 +16,9 @@ import com.kitchenkds.ui.settings.ConnectionScreen
 import com.kitchenkds.ui.settings.DataResetScreen
 import com.kitchenkds.ui.settings.ExportScreen
 import com.kitchenkds.ui.settings.ScheduleResetScreen
+import com.kitchenkds.ui.settings.SettingsAboutScreen
+import com.kitchenkds.ui.settings.SettingsDataScreen
+import com.kitchenkds.ui.settings.SettingsIntakeScreen
 import com.kitchenkds.ui.settings.SettingsScreen
 import com.kitchenkds.ui.settings.SizeSettingsScreen
 import com.kitchenkds.ui.settings.SoundSettingsScreen
@@ -70,6 +73,7 @@ fun KdsApp(vm: KdsViewModel) {
                 onUndoStrike = vm::onUndoStrikeThrough
             )
 
+            // P1-2：设置一级页（3 分组 6 入口）→ 3 个新增二级页 SettingsIntake / SettingsData / SettingsAbout
             Screen.Settings -> SettingsScreen(
                 state = state,
                 vm = vm,
@@ -77,9 +81,31 @@ fun KdsApp(vm: KdsViewModel) {
                 onOpenConnection = { vm.navigate(Screen.Connection) },
                 onOpenSize = { vm.navigate(Screen.SizeSettings) },
                 onOpenTheme = { vm.navigate(Screen.ThemeSettings) },
-                onOpenExport = { vm.navigate(Screen.Export) },
                 onOpenSound = { vm.navigate(Screen.SoundSettings) },
+                onOpenIntakePage = { vm.navigate(Screen.SettingsIntake) },
+                onOpenDataPage = { vm.navigate(Screen.SettingsData) },
+                onOpenAboutPage = { vm.navigate(Screen.SettingsAbout) }
+            )
+
+            Screen.SettingsIntake -> SettingsIntakeScreen(
+                state = state,
+                vm = vm,
+                onBack = { vm.navigate(Screen.Settings) },
+                onOpenConnection = { vm.navigate(Screen.Connection) }
+            )
+
+            Screen.SettingsData -> SettingsDataScreen(
+                state = state,
+                vm = vm,
+                onBack = { vm.navigate(Screen.Settings) },
+                onOpenExport = { vm.navigate(Screen.Export) },
                 onOpenDataReset = { vm.navigate(Screen.DataReset) }
+            )
+
+            Screen.SettingsAbout -> SettingsAboutScreen(
+                state = state,
+                vm = vm,
+                onBack = { vm.navigate(Screen.Settings) }
             )
 
             Screen.Connection -> ConnectionScreen(

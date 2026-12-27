@@ -49,6 +49,14 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
+/** P1-2：uiState 里导航 + TCP 监听状态的组合快照（combine 超过 5 路时的内部载体） */
+private data class NavSnapshot(
+    val screen: Screen,
+    val selectionMode: Boolean,
+    val selectedIds: Set<String>,
+    val tcpListening: Boolean
+)
+
 class KdsViewModel(
     application: Application,
     private val hub: UsbSerialHub,
@@ -164,8 +172,9 @@ class KdsViewModel(
         repository.activeOrders,
         repository.historyOrders,
         combine(nowFlow, settingsFlow) { now, settings -> now to settings },
-        combine(screenFlow, selectionModeFlow, selectedIdsFlow) { screen, mode, ids ->
-            Triple(screen, mode, ids)
+        // P1-2：把 TCP 监听状态并入 uiState，供顶部连接圆点在 TCP_ONLY / DUAL 下正确判定
+        combine(screenFlow, selectionModeFlow, selectedIdsFlow, _tcpState) { screen, mode, ids, tcp ->
+            NavSnapshot(screen, mode, ids, tcp.isListening)
         }
     ) { serial, active, history, nowSettings, nav ->
         KdsUiState(
@@ -174,9 +183,10 @@ class KdsViewModel(
             historyOrders = history,
             nowMillis = nowSettings.first,
             settings = nowSettings.second,
-            selectionMode = nav.second,
-            selectedIds = nav.third,
-            screen = nav.first
+            selectionMode = nav.selectionMode,
+            selectedIds = nav.selectedIds,
+            screen = nav.screen,
+            tcpListening = nav.tcpListening
         )
     }.stateIn(
         scope = viewModelScope,
@@ -335,7 +345,10 @@ class KdsViewModel(
             Screen.Export,
             Screen.SoundSettings,
             Screen.DataReset,
-            Screen.ScheduleReset -> Screen.Settings
+            Screen.ScheduleReset,
+            Screen.SettingsIntake,
+            Screen.SettingsData,
+            Screen.SettingsAbout -> Screen.Settings
 
             Screen.Settings, Screen.History -> Screen.Main
             Screen.Main -> Screen.Main
