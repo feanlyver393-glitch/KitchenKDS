@@ -1,4 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">KitchenKDS</string>
+
+    <!-- P1-1 免 Root DeX 重启菜单 -->
+    <string name="power_menu_launcher_label">重启菜单</string>
+    <string name="power_menu_accessibility_label">KitchenKDS 重启菜单</string>
+    <string name="power_menu_accessibility_desc">仅用于弹出系统重启/关机菜单，不读取屏幕内容。</string>
+    <string name="power_menu_toast_not_ready">重启菜单服务未开启或尚未就绪，请在无障碍设置中开启「KitchenKDS 重启菜单」</string>
+    <string name="power_menu_toast_shown">已弹出系统电源菜单，请手动选择重启或关机</string>
 </resources>

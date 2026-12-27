@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+    P1-1 免 Root 重启菜单：最小权限无障碍服务配置。
+    - canRetrieveWindowContent=false：不读取屏幕内容 / 不获取节点树
+    - 只声明一种最轻量的窗口状态事件，onAccessibilityEvent 里不做任何处理
+-->
+<accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+    android:description="@string/power_menu_accessibility_desc"
+    android:accessibilityEventTypes="typeWindowStateChanged"
+    android:accessibilityFeedbackType="feedbackGeneric"
+    android:accessibilityFlags="flagDefault"
+    android:canRetrieveWindowContent="false"
+    android:notificationTimeout="100" />

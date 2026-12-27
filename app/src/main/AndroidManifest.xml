@@ -60,6 +60,35 @@
             </intent-filter>
         </activity>
 
+        <!-- P1-1 免 Root DeX 重启菜单：无障碍服务仅调用 GLOBAL_ACTION_POWER_DIALOG，不读取屏幕内容 -->
+        <service
+            android:name=".power.PowerMenuAccessibilityService"
+            android:exported="true"
+            android:label="@string/power_menu_accessibility_label"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/power_menu_accessibility_config" />
+        </service>
+
+        <!-- P1-1 DeX 桌面独立图标「重启菜单」：透明入口，触发后立即自销毁 -->
+        <activity
+            android:name=".power.PowerMenuLauncherActivity"
+            android:exported="true"
+            android:label="@string/power_menu_launcher_label"
+            android:icon="@drawable/ic_power_menu"
+            android:theme="@android:style/Theme.Translucent.NoTitleBar"
+            android:excludeFromRecents="true"
+            android:noHistory="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
         <!-- 每天到点由 AlarmManager 拉起，执行清库 -->
         <receiver
             android:name=".data.work.DailyResetReceiver"

@@ -1,6 +1,9 @@
 package com.kitchenkds.ui.settings
 
+import android.widget.Toast
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -12,23 +15,36 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.foundation.layout.size
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.kitchenkds.BuildConfig
+import com.kitchenkds.R
 import com.kitchenkds.domain.model.AlertSounds
 import com.kitchenkds.core.state.SerialState
+import com.kitchenkds.power.PowerMenuAccessibilityService
 import com.kitchenkds.ui.common.BackTopBar
 import com.kitchenkds.ui.common.ConnectionDot
 import com.kitchenkds.ui.common.KdsDivider
@@ -185,7 +201,108 @@ fun SettingsScreen(
             label = "订单库",
             value = "进行中 " + state.activeCount + " / 历史 " + state.historyCount
         )
+
+        KdsDivider()
+        GroupLabel("设备维护")
+        PowerMenuMaintenanceCard()
+
         Spacer(Modifier.height(24.dp))
+    }
+}
+
+/**
+ * P1-1 设备维护卡片：免 Root 重启菜单（无障碍服务）。
+ *
+ * 仅通过无障碍服务调用 GLOBAL_ACTION_POWER_DIALOG 弹出系统电源菜单，由用户手动点「重新启动」；
+ * 不读取屏幕内容、不自动点击。无障碍授权状态在 ON_RESUME 时刷新（从系统设置页返回即更新）。
+ * 后续 P1-2 设置页 1/2 级重构时整体迁入二级页。
+ */
+@Composable
+private fun PowerMenuMaintenanceCard() {
+    val c = KdsTheme.colors
+    val context = LocalContext.current
+    var enabledInSettings by remember {
+        mutableStateOf(PowerMenuAccessibilityService.isServiceEnabledInSettings(context))
+    }
+    var bound by remember { mutableStateOf(PowerMenuAccessibilityService.isBound()) }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                enabledInSettings = PowerMenuAccessibilityService.isServiceEnabledInSettings(context)
+                bound = PowerMenuAccessibilityService.isBound()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    val ready = enabledInSettings && bound
+    val statusColor = if (ready) c.success else c.warning
+    val statusTitle = when {
+        ready -> "已开启 · 服务运行中"
+        enabledInSettings -> "已授权 · 服务尚未就绪，请重新开关一次"
+        else -> "未开启 · 需在系统无障碍设置中启用「KitchenKDS 重启菜单」"
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 12.dp)
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(
+                text = "重启 / 关机菜单（免 Root）",
+                color = c.textPrimary,
+                fontSize = 15.sp,
+                modifier = Modifier.weight(1f)
+            )
+            Box(
+                modifier = Modifier
+                    .size(8.dp)
+                    .clip(CircleShape)
+                    .background(statusColor)
+            )
+            Spacer(Modifier.size(6.dp))
+            Text(
+                text = if (ready) "已开启" else if (enabledInSettings) "未就绪" else "未开启",
+                color = statusColor,
+                fontSize = 12.sp
+            )
+        }
+        Spacer(Modifier.height(4.dp))
+        Text(text = statusTitle, color = c.textSecondary, fontSize = 12.sp)
+        Spacer(Modifier.height(4.dp))
+        Text(
+            text = "仅通过无障碍服务弹出系统电源菜单，由你手动点「重新启动」；不读取屏幕内容，不自动点击。",
+            color = c.textSecondary,
+            fontSize = 12.sp
+        )
+        Spacer(Modifier.height(10.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Button(
+                onClick = {
+                    val shown = PowerMenuAccessibilityService.showPowerDialog()
+                    if (shown) {
+                        Toast.makeText(context, R.string.power_menu_toast_shown, Toast.LENGTH_SHORT).show()
+                    } else {
+                        Toast.makeText(context, R.string.power_menu_toast_not_ready, Toast.LENGTH_LONG).show()
+                        PowerMenuAccessibilityService.openAccessibilitySettings(context)
+                    }
+                },
+                colors = ButtonDefaults.buttonColors(containerColor = c.accent)
+            ) {
+                Text(text = "打开重启/关机菜单", fontSize = 14.sp, fontWeight = FontWeight.Bold)
+            }
+            Spacer(Modifier.size(10.dp))
+            OutlinedButton(
+                onClick = { PowerMenuAccessibilityService.openAccessibilitySettings(context) },
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = c.accent)
+            ) {
+                Text(text = "前往无障碍设置", fontSize = 14.sp)
+            }
+        }
     }
 }
 
